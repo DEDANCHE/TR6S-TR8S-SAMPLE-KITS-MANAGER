@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Roland TR-8S & TR-6S Sample Manager
+GenericName=Roland TR Sample & Kits Manager
+Comment=Create, edit, convert, and transfer Roland TR-8S (.t8k) and TR-6S (.t6k) sample kits
+Exec=tr-sample-manager %F
+Icon=tr-sample-manager
+Terminal=false
+Categories=AudioVideo;Audio;Music;Midi;
+MimeType=application/x-roland-t8k;application/x-roland-t6k;
+Keywords=Roland;TR-8S;TR-6S;t8k;t6k;Sample;Drum;Kit;MIDI;
+StartupWMClass=Tk

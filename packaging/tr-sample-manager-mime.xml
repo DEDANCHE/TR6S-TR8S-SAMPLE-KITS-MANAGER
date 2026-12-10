@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+  <mime-type type="application/x-roland-t8k">
+    <comment>Roland TR-8S Sample Kit (.t8k)</comment>
+    <glob pattern="*.t8k"/>
+    <glob pattern="*.T8K"/>
+    <icon name="tr-sample-manager"/>
+  </mime-type>
+  <mime-type type="application/x-roland-t6k">
+    <comment>Roland TR-6S Sample Kit (.t6k)</comment>
+    <glob pattern="*.t6k"/>
+    <glob pattern="*.T6K"/>
+    <icon name="tr-sample-manager"/>
+  </mime-type>
+</mime-info>

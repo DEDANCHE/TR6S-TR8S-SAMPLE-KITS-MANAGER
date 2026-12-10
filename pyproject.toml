@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=65.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tr6s-tr8s-sample-kits-manager"
+dynamic = ["version"]
+description = "Cross-platform Sample & Kits Manager for Roland TR-6S (.t6k) and TR-8S (.t8k) with SD Card & USB MIDI SysEx support"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.10"
+authors = [
+    { name = "DEDANCHE" }
+]
+dependencies = [
+    "numpy>=1.24.0",
+    "scipy>=1.10.0",
+    "PySide6>=6.7.0",
+    "python-rtmidi>=1.5.8; platform_system != 'Windows'",
+]
+
+[project.optional-dependencies]
+full = [
+    "soundfile>=0.12.1",
+    "python-rtmidi>=1.5.8; platform_system != 'Windows'",
+]
+build = [
+    "pyinstaller>=6.0",
+    "python-rtmidi>=1.5.8; platform_system != 'Windows'",
+]
+qt = [
+    "PySide6>=6.7.0",
+]
+
+[project.scripts]
+tr-manager = "tr_manager.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["tr_manager*"]
+
+[tool.setuptools.package-data]
+tr_manager = ["assets/*.ico", "assets/*.icns", "assets/*.png"]
+
+[tool.setuptools.dynamic]
+version = {attr = "tr_manager.__version__"}

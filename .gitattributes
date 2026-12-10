@@ -1,0 +1,15 @@
+* text=auto
+*.sh text eol=lf
+*.py text eol=lf
+*.spec text eol=lf
+*.yml text eol=lf
+*.desktop text eol=lf
+*.xml text eol=lf
+*.bat text eol=crlf
+*.iss text eol=crlf
+*.cs text eol=crlf
+*.ico binary
+*.icns binary
+*.png binary
+*.t8k binary
+*.t6k binary
