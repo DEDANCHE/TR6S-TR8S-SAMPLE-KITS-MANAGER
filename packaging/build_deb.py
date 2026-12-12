@@ -73,6 +73,7 @@ Section: sound
 Priority: optional
 Architecture: amd64
 Installed-Size: {installed_kb}
+Depends: ffmpeg
 Maintainer: DEDANCHE <https://github.com/DEDANCHE/TR6S-TR8S-SAMPLE-KITS-MANAGER>
 Description: Roland TR-8S (.t8k) and TR-6S (.t6k) Sample & Kits Manager
  Cross-platform desktop application and CLI toolkit to create, inspect, edit,

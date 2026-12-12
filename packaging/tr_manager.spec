@@ -11,6 +11,11 @@ ICON_ICNS = os.path.join(REPO_ROOT, "tr_manager", "assets", "tr_manager.icns")
 ICON_PNG = os.path.join(REPO_ROOT, "tr_manager", "assets", "tr_manager.png")
 VERSION_FILE = os.path.join(SPEC_DIR, "version_info.txt") if sys.platform == "win32" else None
 
+BUNDLED_FFMPEG = os.environ.get("TR_MANAGER_FFMPEG")
+EXTRA_BINARIES = []
+if BUNDLED_FFMPEG and os.path.isfile(BUNDLED_FFMPEG):
+    EXTRA_BINARIES = [(BUNDLED_FFMPEG, ".")]
+
 if sys.platform == "win32":
     EXE_NAME = "TR6S-TR8S-Sample-Kits-Manager-Windows-x64"
     PLATFORM_ICON = ICON_ICO
@@ -24,7 +29,7 @@ else:
 a = Analysis(
     [os.path.join(REPO_ROOT, "tr_manager", "__main__.py")],
     pathex=[REPO_ROOT],
-    binaries=[],
+    binaries=EXTRA_BINARIES,
     datas=[
         (ICON_ICO, os.path.join("tr_manager", "assets")),
         (ICON_ICNS, os.path.join("tr_manager", "assets")),
@@ -36,6 +41,19 @@ a = Analysis(
         "tr_manager.cli",
         "tr_manager.format_t8k_t6k",
         "tr_manager.gui_qt",
+        "tr_manager.gui_app",
+        "tr_manager.gui_kit",
+        "tr_manager.gui_library",
+        "tr_manager.gui_pad_view",
+        "tr_manager.gui_pattern",
+        "tr_manager.gui_pattern_controller",
+        "tr_manager.gui_pattern_view",
+        "tr_manager.gui_sample_editor",
+        "tr_manager.gui_theme",
+        "tr_manager.gui_usb",
+        "tr_manager.gui_workstation",
+        "tr_manager.gui_workstation_builder",
+        "tr_manager.gui_workstation_view",
         "PySide6",
         "tr_manager.library",
         "tr_manager.app_state",

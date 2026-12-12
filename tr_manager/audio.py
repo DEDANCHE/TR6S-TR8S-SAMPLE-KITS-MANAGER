@@ -20,6 +20,7 @@ import platform
 import shutil
 import struct
 import subprocess
+import sys
 import tempfile
 from dataclasses import asdict, dataclass
 from typing import Optional, Tuple
@@ -318,7 +319,29 @@ def load_audio_file(path: str, target_rate: int = STANDARD_RATE) -> Tuple[np.nda
             arr, sr = _read_aiff_native(path)
         else:
             # Fallback to ffmpeg if available for FLAC or exotic formats
-            ffmpeg_bin = shutil.which("ffmpeg")
+            ffmpeg_bin = None
+            bundled_names = (
+                "ffmpeg.exe",
+                "ffmpeg",
+            )
+            candidates = []
+            meipass = getattr(sys, "_MEIPASS", None)
+            if meipass:
+                candidates.extend(
+                    os.path.join(meipass, name) for name in bundled_names
+                )
+            candidates.extend(
+                (
+                    os.path.join(os.path.dirname(sys.executable), name)
+                    for name in bundled_names
+                )
+            )
+            for candidate in candidates:
+                if os.path.isfile(candidate):
+                    ffmpeg_bin = candidate
+                    break
+            if ffmpeg_bin is None:
+                ffmpeg_bin = shutil.which("ffmpeg")
             if ffmpeg_bin:
                 with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
                     tmp_path = tmp.name
