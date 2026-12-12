@@ -547,24 +547,18 @@ class TestTRManager(unittest.TestCase):
 
     def test_qt_spec_and_ci_package_configuration(self) -> None:
         spec_path = os.path.join(os.getcwd(), "packaging", "tr_manager.spec")
-        ci_path = os.path.join(os.getcwd(), ".github", "workflows", "ci.yml")
-        readme_path = os.path.join(os.getcwd(), "README.md")
+        release_path = os.path.join(os.getcwd(), ".github", "workflows", "release.yml")
         with open(spec_path, "r", encoding="utf-8") as handle:
             spec_text = handle.read()
         self.assertIn("tr_manager.gui_qt", spec_text)
         self.assertIn("PySide6", spec_text)
-        if os.path.isfile(ci_path):
-            with open(ci_path, "r", encoding="utf-8") as handle:
-                ci_text = handle.read()
-            self.assertIn("QT_QPA_PLATFORM", ci_text)
-            self.assertIn("package:", ci_text)
-            self.assertIn("build_windows.bat", ci_text)
-        else:
-            with open(readme_path, "r", encoding="utf-8") as handle:
-                self.assertIn(
-                    "GitHub Actions workflows are not currently configured",
-                    handle.read(),
-                )
+        with open(release_path, "r", encoding="utf-8") as handle:
+            release_text = handle.read()
+        self.assertIn("QT_QPA_PLATFORM", release_text)
+        self.assertIn("build_windows.bat", release_text)
+        self.assertIn("build_linux.sh", release_text)
+        self.assertIn("build_macos.sh", release_text)
+        self.assertIn("needs: build", release_text)
 
     def test_qt_backend_smoke_window(self) -> None:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
