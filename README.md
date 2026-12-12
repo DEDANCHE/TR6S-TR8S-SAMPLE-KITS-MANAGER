@@ -15,7 +15,7 @@ A cross-platform (**macOS, Windows, Linux**) desktop application and CLI for cre
 * **Pattern files:** Open, edit, save, inspect, convert, and export `.t8p`/`.t6p` patterns. The desktop editor provides A–H variations and a 1–32-step grid matching the file format.
 * **USB MIDI SysEx:** Inspect MIDI ports, run a kit transfer preflight, send a kit to a hardware slot, and cancel a transfer.
 * **CLI tools:** Build and convert kits, extract embedded samples, generate kits from a sample library, inspect and convert patterns, and manage SD-card exports/backups.
-* **Local packaging:** Platform build scripts are provided for Windows, macOS, and Linux. GitHub Actions workflows are not currently configured in this repository.
+* **Downloads:** [GitHub Releases](https://github.com/DEDANCHE/TR6S-TR8S-SAMPLE-KITS-MANAGER/releases) provides Windows and Linux x64 packages and macOS disk images for Apple silicon and Intel. You can also build locally using the platform scripts below.
 
 ---
 
