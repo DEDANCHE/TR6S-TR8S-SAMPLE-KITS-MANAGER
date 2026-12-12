@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import os
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFileDialog, QMessageBox, QTableWidgetItem
+from PySide6.QtCore import QModelIndex
+from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from .audio import STANDARD_RATE, SampleEditParams, process_sample_audio
 from .qt_components import LibraryScanWorker
@@ -75,19 +75,27 @@ class LibraryGuiMixin:
     def clear_library_view(self) -> None:
         self.library_items = []
         self.filter_library()
+        if self.library_worker is None or not self.library_worker.isRunning():
+            self.library_scan_label.hide()
         self.status.showMessage("Library window cleared")
 
     def rescan_library(self) -> None:
         if self.library_worker is not None and self.library_worker.isRunning():
             self.status.showMessage("A library scan is already running")
             return
-        roots = [p for p in self.settings.get("library_roots", []) if os.path.exists(p)]
+        roots = list(self.settings.get("library_roots", []))
         if not roots:
             self.library_items = []
             self.filter_library()
+            self.library_scan_label.hide()
             self.status.showMessage("Library has no configured folders")
             return
-        self.status.showMessage("Scanning library...")
+        self._unavailable_library_paths = []
+        self.library_scan_label.setToolTip("")
+        self.library_cancel_button.setEnabled(True)
+        self.library_cancel_button.show()
+        self._library_scan_progress("discover", 0, 0, "")
+        self.status.showMessage("Library indexing started…")
         tags_by_path = {
             os.path.normcase(os.path.abspath(path)): list(tags)
             for path, tags in self.settings.get("library_tags", {}).items()
@@ -96,136 +104,127 @@ class LibraryGuiMixin:
             key = os.path.normcase(os.path.abspath(str(favorite)))
             tags_by_path.setdefault(key, []).append("favorite")
         self.library_worker = LibraryScanWorker(roots, tags_by_path)
+        self.library_worker.progress.connect(self._library_scan_progress)
         self.library_worker.finished_items.connect(self._library_scan_finished)
+        self.library_worker.cancelled.connect(self._library_scan_cancelled)
         self.library_worker.failed.connect(self._library_scan_failed)
         self.library_worker.start()
 
+    def cancel_library_scan(self) -> None:
+        if self.library_worker is not None and self.library_worker.isRunning():
+            self.library_worker.requestInterruption()
+            self.library_cancel_button.setEnabled(False)
+            self.library_scan_label.setText("Cancelling library indexing…")
+            self.library_scan_label.setToolTip("")
+
+    def _library_scan_progress(self, phase: str, done: int, total: int, path: str) -> None:
+        if not self.library_cancel_button.isEnabled():
+            return
+        if phase == "unavailable":
+            self._unavailable_library_paths.append(path)
+            return
+        self.library_scan_label.show()
+        self.library_scan_progress.show()
+        if phase == "discover":
+            self.library_scan_progress.setRange(0, 0)
+            text = f"Finding samples and kits… {done:,} found" if path else "Starting library indexing…"
+        elif phase == "index":
+            self.library_scan_progress.setRange(0, max(1, total))
+            self.library_scan_progress.setValue(done)
+            text = f"Indexing library… {done:,} / {total:,}"
+        else:
+            self.library_scan_progress.setRange(0, 0)
+            self.library_cancel_button.setEnabled(False)
+            text = "Saving library index…"
+        self.library_scan_label.setText(text)
+        self.library_scan_label.setToolTip(path)
+
     def _library_scan_finished(self, items: object) -> None:
-        self.library_items = list(items) if isinstance(items, list) else []
+        self.library_items = items if isinstance(items, list) else []
+        self._previewed_waveform_path = None
         self.filter_library()
-        self.status.showMessage(
-            f"Library scan complete: {len(self.library_items)} item(s)"
-        )
+        self.library_scan_progress.hide()
+        self.library_cancel_button.hide()
+        count = len(self._unavailable_library_paths)
+        text = f"Indexing complete · {len(self.library_items):,} items"
+        if count:
+            text += f" · {count:,} inaccessible paths"
+        self.library_scan_label.setText(text)
+        self.library_scan_label.setToolTip("\n".join(self._unavailable_library_paths))
+        self.status.showMessage(text)
+
+    def _library_scan_cancelled(self) -> None:
+        self.library_scan_progress.hide()
+        self.library_cancel_button.hide()
+        self.library_scan_label.setText("Library indexing cancelled")
+        self.library_scan_label.setToolTip("")
+        self.status.showMessage("Library indexing cancelled")
 
     def _library_scan_failed(self, exc: object) -> None:
+        self.library_scan_progress.hide()
+        self.library_cancel_button.hide()
+        self.library_scan_label.setText("Library indexing failed")
+        self.library_scan_label.setToolTip(str(exc))
         self._update_library_actions()
         QMessageBox.critical(self, "Library Scan Error", str(exc))
 
     def filter_library(self) -> None:
-        if not hasattr(self, "library_list"):
+        if not hasattr(self, "library_model"):
             return
-        query = self.library_search.text().strip().lower()
-        category = (
-            self.library_category.currentText()
-            if hasattr(self, "library_category")
-            else "All"
-        )
-        duplicate_paths = {
-            item.path for item in self.library_service.duplicates(self.library_items)
-        }
-        self.library_list.setSortingEnabled(False)
-        self.library_list.setRowCount(0)
-        for item in self.library_items:
-            if (
-                query
-                and query not in item.name.lower()
-                and query not in item.category_label.lower()
-            ):
-                continue
-            if category != "All":
-                if category == "Favorites" and "favorite" not in item.tags:
-                    continue
-                if category == "Kits (.t8k/.t6k)" and not item.is_kit_file:
-                    continue
-                if category == "Duplicates" and item.path not in duplicate_paths:
-                    continue
-                if (
-                    category not in ("Favorites", "Kits (.t8k/.t6k)", "Duplicates")
-                    and item.category_label != category
-                ):
-                    continue
+        self.library_filter_timer.stop()
+        query = self.library_search.text().strip().casefold()
+        category = self.library_category.currentText()
+        if category == "Duplicates":
+            candidates = self.library_service.duplicates(self.library_items)
+        else:
+            candidates = self.library_items
+        if category == "Favorites":
+            candidates = [item for item in candidates if "favorite" in item.tags]
+        elif category not in ("All", "Duplicates"):
+            candidates = [item for item in candidates if item.category_label == category]
 
-            row = self.library_list.rowCount()
-            self.library_list.insertRow(row)
-            name_item = QTableWidgetItem(item.name)
-            name_item.setData(Qt.UserRole, item.path)
-            name_item.setToolTip(f"{item.name} [{item.category_label}]\n{item.path}")
-            category_item = QTableWidgetItem(item.category_label)
-            duration_item = QTableWidgetItem(f"{item.duration_sec:.2f}s")
-            duration_item.setData(Qt.UserRole, item.duration_sec)
-            file_type = (
-                "KIT"
-                if item.is_kit_file
-                else os.path.splitext(item.path)[1].upper().lstrip(".")
-            )
-            type_item = QTableWidgetItem(file_type)
-            self.library_list.setItem(row, 0, name_item)
-            self.library_list.setItem(row, 1, category_item)
-            self.library_list.setItem(row, 2, duration_item)
-            self.library_list.setItem(row, 3, type_item)
-        self.library_list.resizeColumnsToContents()
-        self.library_list.setColumnWidth(0, max(220, self.library_list.columnWidth(0)))
-        self.library_list.setColumnWidth(1, max(92, self.library_list.columnWidth(1)))
-        self.library_list.setColumnWidth(2, 72)
-        self.library_list.setColumnWidth(3, 58)
-        self.library_list.setSortingEnabled(True)
-        self.library_count_label.setText(
-            f"{self.library_list.rowCount()}/{len(self.library_items)} items"
-        )
+        filtered = [
+            item for item in candidates
+            if not query or query in item.name.casefold() or query in item.category_label.casefold()
+        ]
+        self.library_model.set_items(filtered)
+        self.library_count_label.setText(f"{len(filtered):,}/{len(self.library_items):,} items")
+        self.fill_library_button.setEnabled(any(not item.is_kit_file for item in self.library_items))
         self._update_library_actions()
 
     def _update_library_actions(self) -> None:
         if not hasattr(self, "fill_library_button"):
             return
-        has_audio = any(not item.is_kit_file for item in self.library_items)
-        selected_row = self.library_list.currentRow()
-        self.fill_library_button.setEnabled(has_audio)
-        can_preview_load = (
-            selected_row >= 0 and self.library_list.item(selected_row, 0) is not None
-        )
-        selected_path = (
-            self._library_item_path(self.library_list.item(selected_row, 0))
-            if selected_row >= 0
-            else None
-        )
-        self.preview_library_button.setEnabled(
-            bool(
-                selected_path
-                and selected_path.lower().endswith((".wav", ".aif", ".aiff", ".flac"))
-            )
-        )
-        self.load_library_button.setEnabled(can_preview_load)
+        item = self.library_model.item_at(self.library_list.currentIndex())
+        self.preview_library_button.setEnabled(item is not None and not item.is_kit_file)
+        self.load_library_button.setEnabled(item is not None)
 
-    def _library_item_path(self, item: QTableWidgetItem) -> str | None:
-        if item is None:
-            return None
-        row = item.row()
-        name_item = self.library_list.item(row, 0)
-        return name_item.data(Qt.UserRole) if name_item is not None else None
-
-    def load_library_item(self, item: QTableWidgetItem) -> None:
-        path = self._library_item_path(item)
-        if path:
-            if path.lower().endswith((".wav", ".aif", ".aiff", ".flac")):
-                self.load_pad(self._selected_pad_index(), path)
+    def load_library_item(self, index: QModelIndex) -> None:
+        item = self.library_model.item_at(index)
+        if item is not None:
+            if item.is_kit_file:
+                self.open_initial_path(item.path)
             else:
-                self.open_initial_path(path)
+                self.load_pad(self._selected_pad_index(), item.path)
 
     def preview_library_selection(self) -> None:
-        row = self.library_list.currentRow()
-        if row >= 0:
-            item = self.library_list.item(row, 0)
-            if item is not None:
-                self.preview_library_item(item)
+        self.preview_library_item(self.library_list.currentIndex())
 
-    def preview_library_waveform(self, row: int) -> None:
-        if row < 0:
+    def _library_current_changed(self, current: QModelIndex, previous: QModelIndex) -> None:
+        self._update_library_actions()
+        if current.isValid() and current.row() != previous.row():
+            self.preview_library_waveform(current)
+            self.preview_library_selection()
+
+    def preview_library_waveform(self, index: QModelIndex) -> None:
+        item = self.library_model.item_at(index)
+        if item is None or item.is_kit_file:
             return
-        item = self.library_list.item(row, 0)
-        path = self._library_item_path(item)
-        if not path or not path.lower().endswith((".wav", ".aif", ".aiff", ".flac")):
-            return
-        if path == getattr(self, "_previewed_waveform_path", None):
+        path = item.path
+        if (
+            self._waveform_mode == "library"
+            and path == getattr(self, "_previewed_waveform_path", None)
+        ):
             return
         try:
             arr, sr = _load_audio_file(path, STANDARD_RATE)
@@ -241,37 +240,27 @@ class LibraryGuiMixin:
                 self.apply_trim_button.setVisible(False)
             self.sample_name_label.setText(f"WAVEFORM: {os.path.basename(path)}")
             self._previewed_waveform_path = path
-            self.status.showMessage(
-                f"Library waveform: {os.path.basename(path)} — use Preview to audition"
-            )
         except Exception as exc:
             self.status.showMessage(f"Waveform preview unavailable: {exc}")
 
     def load_library_selection(self) -> None:
-        row = self.library_list.currentRow()
-        if row >= 0:
-            item = self.library_list.item(row, 0)
-            path = self._library_item_path(item)
-            if path:
-                if path.lower().endswith((".wav", ".aif", ".aiff", ".flac")):
-                    self.load_pad(self._selected_pad_index(), path)
-                else:
-                    self.open_initial_path(path)
+        self.load_library_item(self.library_list.currentIndex())
 
-    def preview_library_item(self, item: QTableWidgetItem) -> None:
-        path = self._library_item_path(item)
-        if not path or not path.lower().endswith((".wav", ".aif", ".aiff", ".flac")):
+    def preview_library_item(self, index: QModelIndex) -> None:
+        item = self.library_model.item_at(index)
+        if item is None or item.is_kit_file:
             return
-        if path == getattr(self, "_previewed_library_path", None):
-            self.preview_player.stop()
-            self._previewed_library_path = None
-            self.status.showMessage("Preview stopped")
-            return
+        path = item.path
         try:
-            arr, sr = _load_audio_file(path, STANDARD_RATE)
+            if (
+                self._waveform_mode == "library"
+                and path == getattr(self, "_previewed_waveform_path", None)
+            ):
+                arr, sr = self.waveform.audio, self.waveform.sample_rate
+            else:
+                arr, sr = _load_audio_file(path, STANDARD_RATE)
             pcm, out_sr = process_sample_audio(arr, sr, SampleEditParams())
             self.preview_player.play(pcm, out_sr)
-            self._previewed_library_path = path
             self.status.showMessage(f"Previewing {os.path.basename(path)}")
         except Exception as exc:
-            QMessageBox.critical(self, "Sample Preview Error", str(exc))
+            self.status.showMessage(f"Sample preview unavailable: {exc}")

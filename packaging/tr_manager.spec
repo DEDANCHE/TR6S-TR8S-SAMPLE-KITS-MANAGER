@@ -96,8 +96,8 @@ if sys.platform == "darwin":
         info_plist={
             "CFBundleName": "TR-8S & TR-6S Sample Manager",
             "CFBundleDisplayName": "Roland TR-8S & TR-6S Sample & Kits Manager",
-            "CFBundleShortVersionString": "0.1.0",
-            "CFBundleVersion": "0.1.0",
+            "CFBundleShortVersionString": "0.2.0",
+            "CFBundleVersion": "0.2.0",
             "NSHighResolutionCapable": True,
             "LSMinimumSystemVersion": "11.0",
             "CFBundleDocumentTypes": [

@@ -64,7 +64,7 @@ def main() -> int:
     try:
         from tr_manager import __version__ as app_version
     except Exception:
-        app_version = "0.1.0"
+        app_version = "0.2.0"
 
     installed_kb = max(1, os.path.getsize(bin_dst) // 1024)
     control_content = f"""Package: tr6s-tr8s-sample-kits-manager

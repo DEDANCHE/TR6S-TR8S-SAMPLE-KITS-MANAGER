@@ -137,7 +137,6 @@ class AppGuiMixin:
         index = key_to_pad.get(event.key())
         if index is not None and index < self.kit.pad_count:
             self.select_pad(index)
-            self.preview_selected_pad()
             event.accept()
             return
         super().keyPressEvent(event)

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from ..library import (
     LibraryItem,
@@ -23,8 +23,13 @@ class LibraryService:
         self,
         roots: List[str],
         tags_by_path: Optional[Dict[str, List[str]]] = None,
+        *,
+        progress: Callable[[str, int, int, str], None] | None = None,
+        is_cancelled: Callable[[], bool] | None = None,
     ) -> List[LibraryItem]:
-        return scan_library_roots(roots, tags_by_path)
+        return scan_library_roots(
+            roots, tags_by_path, progress=progress, is_cancelled=is_cancelled
+        )
 
     def duplicates(self, items: List[LibraryItem]) -> List[LibraryItem]:
         return find_duplicate_library_items(items)

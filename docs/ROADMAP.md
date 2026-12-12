@@ -1,6 +1,6 @@
 # Feuille de route — Roland TR-6S & TR-8S Sample & Kits Manager
 
-État de référence : **version 0.1.0**.
+État de référence : **version 0.2.0**.
 
 > **Livré** : disponible dans le code. **Partiel** : les fonctions de base existent, mais restent limitées ou demandent des essais matériels. **Prévu** : pas encore implémenté.
 

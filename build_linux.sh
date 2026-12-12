@@ -3,7 +3,7 @@
 #  Roland TR-8S (.t8k) & TR-6S (.t6k) Sample & Kits Manager - Linux Builder
 #  Builds:
 #    - dist/TR6S-TR8S-Sample-Kits-Manager-Linux-x64 (Standalone Binary)
-#    - dist/tr6s-tr8s-sample-kits-manager_0.1.0_amd64.deb (Debian/Ubuntu Installer)
+#    - dist/tr6s-tr8s-sample-kits-manager_0.2.0_amd64.deb (Debian/Ubuntu Installer)
 # ============================================================================
 set -euo pipefail
 
@@ -45,6 +45,6 @@ echo ""
 echo "============================================================================"
 echo " Linux Build Complete!"
 echo " - Standalone Binary:  $SCRIPT_DIR/$LINUX_BIN"
-echo " - Debian/Ubuntu .deb: $SCRIPT_DIR/dist/tr6s-tr8s-sample-kits-manager_${APP_VERSION:-0.1.0}_amd64.deb"
+echo " - Debian/Ubuntu .deb: $SCRIPT_DIR/dist/tr6s-tr8s-sample-kits-manager_${APP_VERSION:-0.2.0}_amd64.deb"
 echo " - Desktop Installer:  bash packaging/install_linux_desktop.sh"
 echo "============================================================================"

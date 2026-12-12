@@ -48,6 +48,8 @@ from tr_manager.format_t8k_t6k import (
 )
 from tr_manager.library import (
     GENRE_CHOICES,
+    LibraryItem,
+    LibraryScanCancelled,
     backup_sd_card,
     classify_sample_path,
     export_kit_to_sd_card,
@@ -599,21 +601,24 @@ class TestTRManager(unittest.TestCase):
         self.assertEqual(window.pad_buttons[0].load_button.text(), "↥")
         window.library_items = []
         window.clear_library_view()
-        self.assertEqual(window.library_list.rowCount(), 0)
-        from PySide6.QtWidgets import QTableWidgetItem
+        self.assertEqual(window.library_model.rowCount(), 0)
         from PySide6.QtCore import Qt
-        window.library_list.setRowCount(1)
-        window.library_list.setItem(0, 0, QTableWidgetItem("TEST.WAV"))
-        window.library_list.item(0, 0).setData(Qt.UserRole, "/tmp/TEST.WAV")
-        with patch.object(window, "preview_library_waveform") as preview_waveform:
-            window.library_list.setCurrentCell(0, 0)
-            preview_waveform.assert_called_once_with(0)
+        window.library_model.set_items([
+            LibraryItem("/tmp/TEST.WAV", "TEST.WAV", "TEST", "Other", 0)
+        ])
+        index = window.library_model.index(0, 0)
+        with patch.object(window, "preview_library_waveform") as preview_waveform, patch.object(
+            window, "preview_library_selection"
+        ) as preview_audio:
+            window.library_list.setCurrentIndex(index)
+            preview_waveform.assert_called_once_with(index)
+            preview_audio.assert_called_once_with()
         with patch.object(window, "load_pad") as load_pad:
-            window.load_library_item(window.library_list.item(0, 0))
+            window.load_library_item(index)
             load_pad.assert_called_once_with(window._selected_pad_index(), "/tmp/TEST.WAV")
-        self.assertEqual(window.library_list.columnCount(), 4)
+        self.assertEqual(window.library_model.columnCount(), 4)
         self.assertEqual(
-            [window.library_list.horizontalHeaderItem(i).text() for i in range(4)],
+            [window.library_model.headerData(i, Qt.Horizontal) for i in range(4)],
             ["File / Kit Name", "Category", "Duration", "Type"],
         )
         window.kit.slots[0].audio = np.zeros(4410, dtype="<i2")
@@ -624,11 +629,24 @@ class TestTRManager(unittest.TestCase):
         self.assertTrue(window.usb_send_button.isEnabled())
         from unittest.mock import Mock
         window.preview_player = Mock()
-        window.preview_selected_pad()
+        window.pad_buttons[0].click()
+        window.preview_player.play.assert_called_once()
+        window.pad_buttons[1].click()
         window.preview_player.play.assert_called_once()
         window.change_machine("TR-8S")
         self.assertEqual(window.kit.pad_count, 11)
         self.assertEqual(len(window.pad_buttons), 11)
+        last_slot = window.kit.slots[10]
+        last_slot.audio = np.zeros(4410, dtype="<i2")
+        window.preview_player.reset_mock()
+        window.pad_buttons[10].click()
+        window.preview_player.play.assert_called_once()
+        self.assertEqual(window._selected_pad_index(), 10)
+        from PySide6.QtTest import QTest
+        window.preview_player.reset_mock()
+        QTest.keyClick(window, Qt.Key_Minus)
+        window.preview_player.play.assert_called_once()
+        window.pad_buttons[0].click()
         converted_audio = window.kit.slots[0].audio.copy()
         window.qt_gain.setValue(6)
         window.preview_ab("B")
@@ -644,8 +662,7 @@ class TestTRManager(unittest.TestCase):
         try:
             from unittest.mock import Mock, patch
             from tr_manager.gui_qt import TRQtMainWindow
-            from PySide6.QtCore import Qt
-            from PySide6.QtWidgets import QApplication, QTableWidgetItem
+            from PySide6.QtWidgets import QApplication
         except (RuntimeError, ImportError):
             self.skipTest("PySide6 is not installed")
 
@@ -653,16 +670,22 @@ class TestTRManager(unittest.TestCase):
         window = TRQtMainWindow()
         window.show()
         app.processEvents()
-        window.library_list.setRowCount(1)
-        item = QTableWidgetItem("TEST_KICK.WAV")
-        item.setData(Qt.UserRole, "/tmp/TEST_KICK.WAV")
-        window.library_list.setItem(0, 0, item)
+        window.library_model.set_items([
+            LibraryItem("/tmp/TEST_KICK.WAV", "TEST_KICK.WAV", "TEST_KICK", "Kick", 1),
+            LibraryItem("/tmp/TEST_KIT.T8K", "TEST_KIT.T8K", "TEST_KIT", "Kits (.t8k/.t6k)", 0, is_kit_file=True),
+        ])
         window.preview_player = Mock()
 
         sine = np.sin(np.linspace(0, 20 * np.pi, 4410)).astype(np.float32)
-        with patch("tr_manager.gui_qt.load_audio_file", return_value=(sine, 44100)):
-            window.preview_library_waveform(0)
-            window.preview_library_waveform(0)
+        with patch("tr_manager.gui_qt.load_audio_file", return_value=(sine, 44100)) as load:
+            window.library_list.setCurrentIndex(window.library_model.index(0, 0))
+            window.library_list.setCurrentIndex(window.library_model.index(0, 1))
+            window.preview_player.play.assert_called_once()
+            load.assert_called_once_with("/tmp/TEST_KICK.WAV", target_rate=44100)
+
+            window.preview_library_button.click()
+            self.assertEqual(window.preview_player.play.call_count, 2)
+            load.assert_called_once()
 
         self.assertTrue(window.waveform.isVisible())
         self.assertIsNotNone(window.waveform.audio)
@@ -676,11 +699,10 @@ class TestTRManager(unittest.TestCase):
             - waveform_wrapper.height(),
             8,
         )
-        window.preview_player.play.assert_not_called()
         self.assertFalse(window.apply_dsp_button.isEnabled())
-        with patch("tr_manager.gui_qt.load_audio_file", return_value=(sine, 44100)):
-            window.preview_library_item(window.library_list.item(0, 0))
-        window.preview_player.play.assert_called_once()
+        window.library_list.setCurrentIndex(window.library_model.index(1, 0))
+        self.assertFalse(window.preview_library_button.isEnabled())
+        self.assertEqual(window.preview_player.play.call_count, 2)
         window.project_state.kit_dirty = False
         window.project_state.pattern_dirty = False
         window.close()
@@ -908,6 +930,57 @@ class TestTRManager(unittest.TestCase):
         )
         tags = next(item.tags for item in tagged if item.path == items[0].path)
         self.assertEqual(tags, ("favorite", "punchy"))
+
+    def test_library_scan_progress_and_warm_cache(self) -> None:
+        from unittest.mock import patch
+
+        sample = os.path.join(self.tmp_dir, "kick.wav")
+        save_wav_file(sample, np.zeros(4000, dtype=np.int16), 44100)
+        missing = os.path.join(self.tmp_dir, "disconnected-library")
+        updates = []
+        initial = scan_library_roots(
+            [self.tmp_dir, sample, missing], progress=lambda *event: updates.append(event)
+        )
+        self.assertEqual([item.path for item in initial], [sample])
+        self.assertEqual(updates[0], ("discover", 0, 0, ""))
+        self.assertIn(("index", 0, 1, ""), updates)
+        self.assertIn(("unavailable", 0, 0, missing), updates)
+        self.assertEqual(updates[-1], ("save", 1, 1, ""))
+        with patch("tr_manager.library.get_audio_duration") as read_duration:
+            self.assertEqual(scan_library_roots([self.tmp_dir]), initial)
+            read_duration.assert_not_called()
+            save_wav_file(sample, np.ones(8000, dtype=np.int16), 44100)
+            read_duration.return_value = 8000 / 44100
+            changed = scan_library_roots([self.tmp_dir])
+            read_duration.assert_called_once_with(sample)
+        self.assertNotEqual(changed[0].checksum, initial[0].checksum)
+
+    def test_cancel_library_scan_preserves_cache(self) -> None:
+        from pathlib import Path
+        from threading import Event
+        from unittest.mock import patch
+
+        sample = os.path.join(self.tmp_dir, "kick.wav")
+        cache = Path(self.tmp_dir) / "library_index.json"
+        cancelled = Event()
+        save_wav_file(sample, np.zeros(4000, dtype=np.int16), 44100)
+
+        def stop_before_saving(phase, *_args):
+            if phase == "save":
+                cancelled.set()
+
+        with patch("tr_manager.library.get_app_config_dir", return_value=self.tmp_dir):
+            initial = scan_library_roots([self.tmp_dir])
+            previous_cache = cache.read_bytes()
+            save_wav_file(sample, np.ones(8000, dtype=np.int16), 44100)
+            with self.assertRaises(LibraryScanCancelled):
+                scan_library_roots(
+                    [self.tmp_dir],
+                    progress=stop_before_saving,
+                    is_cancelled=cancelled.is_set,
+                )
+            self.assertEqual(cache.read_bytes(), previous_cache)
+            self.assertNotEqual(scan_library_roots([self.tmp_dir]), initial)
 
     def test_shared_services(self) -> None:
         from tr_manager.services import KitService, LibraryService, PatternService
