@@ -30,8 +30,15 @@ class KitService:
             path += kit.extension
         return write_kit_file(path, kit, write_companion_txt=True)
 
-    def convert(self, kit: KitData, target_machine: str) -> KitData:
-        return convert_kit_machine(kit, target_machine)
+    def convert(
+        self,
+        kit: KitData,
+        target_machine: str,
+        allow_partial: bool = False,
+    ) -> KitData:
+        return convert_kit_machine(
+            kit, target_machine, allow_partial=allow_partial
+        )
 
     def create(self, machine: str = "TR-8S", name: str = "USER KIT") -> KitData:
         return KitData(machine=machine, name=name[:16])

@@ -227,13 +227,20 @@ class LibraryScanWorker(QThread):
     finished_items = Signal(object)
     failed = Signal(object)
 
-    def __init__(self, roots: list[str]) -> None:
+    def __init__(
+        self,
+        roots: list[str],
+        tags_by_path: dict[str, list[str]] | None = None,
+    ) -> None:
         super().__init__()
         self.roots = roots
+        self.tags_by_path = tags_by_path or {}
 
     def run(self) -> None:
         try:
-            self.finished_items.emit(LibraryService().scan(self.roots))
+            self.finished_items.emit(
+                LibraryService().scan(self.roots, self.tags_by_path)
+            )
         except Exception as exc:
             self.failed.emit(exc)
 

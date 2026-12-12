@@ -10,9 +10,9 @@ A cross-platform (**macOS, Windows, Linux**) desktop application and CLI for cre
 
 * **TR-8S and TR-6S workstation:** Square pad controls show sample status and hardware values. Switch between the 11-pad TR-8S and 6-pad TR-6S layouts.
 * **Sample library and preview:** Scan configured folders, filter and search samples or kits, audition audio, and load samples onto the selected pad.
-* **Waveform and DSP editing:** View and audition a sample waveform, adjust trim markers, and use the controls directly below the waveform for mono, normalize, fit-to-block, reverse, pitch, fades, HPF/LPF, and gain. Horizontal sliders mirror the numeric controls; A/B preview and trim reset/apply are available.
+* **Waveform and DSP editing:** View and audition a sample waveform, adjust trim markers, and use the controls directly below the waveform for mono, normalize, fit-to-block, reverse, pitch, fades, HPF/LPF, and gain. Horizontal sliders mirror the numeric controls; A/B previews are non-destructive, with an explicit **Apply DSP** action when the edit is ready.
 * **Kit management:** Create, open, save, and convert `.t8k`/`.t6k` kits. Export kits to SD-card folders or ZIP archives, and create or restore SD-card backups with the CLI.
-* **Pattern files:** Open, edit, save, inspect, convert, and export `.t8p`/`.t6p` patterns. The desktop editor provides A–H variations and a 16-step grid; the file format stores up to 32 steps per variation.
+* **Pattern files:** Open, edit, save, inspect, convert, and export `.t8p`/`.t6p` patterns. The desktop editor provides A–H variations and a 1–32-step grid matching the file format.
 * **USB MIDI SysEx:** Inspect MIDI ports, run a kit transfer preflight, send a kit to a hardware slot, and cancel a transfer.
 * **CLI tools:** Build and convert kits, extract embedded samples, generate kits from a sample library, inspect and convert patterns, and manage SD-card exports/backups.
 * **Local packaging:** Platform build scripts are provided for Windows, macOS, and Linux. GitHub Actions workflows are not currently configured in this repository.
@@ -96,7 +96,8 @@ python -m pip install ".[build]"
 python -m tr_manager
 ```
 * **Keys `1`–`0`, `-`:** Trigger and audition pads `1`–`11` (`BD` to `RC`).
-* **Switch Machine (`TR-8S` / `TR-6S`):** Click the machine toggle in the top bar to switch between 11-pad `.t8k` and 6-pad `.t6k` layouts.
+* **Switch Machine (`TR-8S` / `TR-6S`):** Select the target machine in the top bar. The current kit and pattern are converted to the corresponding 11-pad or 6-pad layout without clearing loaded samples that map to shared pads.
+* **Drag and Drop:** Drop one or more audio files, a sample folder, or a kit/pattern file onto the main window. Audio files are smart-assigned to compatible pads.
 
 ### 2. Command-Line Interface (CLI)
 
@@ -175,6 +176,18 @@ python -m tr_manager
 ```bash
 python -m unittest discover -s tests -p "test_*.py" -v
 ```
+
+## GUI Architecture
+
+The desktop window in `tr_manager/gui_qt.py` is the application orchestrator. Its
+behavior is split into focused mixins so presentation, document actions, and
+hardware operations can evolve independently:
+
+* `gui_theme.py` owns palettes and stylesheet generation.
+* `gui_workstation.py` composes kit, sample editor, library, and pad view mixins.
+* `gui_pattern.py` composes pattern rendering and controller mixins.
+* `gui_usb.py` owns connection, preflight, transfer, and progress behavior.
+* `gui_app.py` owns window-level keyboard, settings, drag/drop, and diagnostics.
 
 See [docs/FORMAT_SPEC.md](docs/FORMAT_SPEC.md) for the complete byte-level specification of the `.t8k` / `.t6k` container format and USB MIDI SysEx protocol.
 

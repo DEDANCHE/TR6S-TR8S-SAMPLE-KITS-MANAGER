@@ -723,7 +723,11 @@ def read_kit_file(path: str) -> KitData:
     return read_kit_bytes(data, path_hint=path, companion_txt=txt_content)
 
 
-def convert_kit_machine(kit: KitData, target_machine: str) -> KitData:
+def convert_kit_machine(
+    kit: KitData,
+    target_machine: str,
+    allow_partial: bool = False,
+) -> KitData:
     """Convert a KitData between TR-8S (11 pads, .t8k) and TR-6S (6 pads, .t6k).
 
     Maps shared instrument pads (BD, SD, LT, HC, CH, OH) by pad_id so user samples
@@ -735,7 +739,7 @@ def convert_kit_machine(kit: KitData, target_machine: str) -> KitData:
     empty_pads = [i + 1 for i, slot in enumerate(kit.slots[: kit.pad_count]) if not slot.is_user_sample]
     if len(kit.slots) < kit.pad_count:
         empty_pads.extend(range(len(kit.slots) + 1, kit.pad_count + 1))
-    if empty_pads:
+    if empty_pads and not allow_partial:
         raise ValueError(
             f"Only user-sample kits are supported; pads {', '.join(str(i) for i in empty_pads)} have no imported sample."
         )
@@ -768,6 +772,15 @@ def convert_kit_machine(kit: KitData, target_machine: str) -> KitData:
                 )
             )
         else:
+            if allow_partial:
+                new_slots.append(
+                    PadSlot(
+                        pad_id=pad_id,
+                        color=def_color,
+                        category=def_cat,
+                    )
+                )
+                continue
             source = kit.slots[len(new_slots) % len(kit.slots)]
             new_slots.append(
                 PadSlot(

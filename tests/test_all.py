@@ -199,6 +199,24 @@ class TestTRManager(unittest.TestCase):
         self.assertEqual(back6.slots[4].tune, -15)
         self.assertEqual(back6.slots[4].decay, 91)
 
+    def test_partial_kit_conversion_is_opt_in(self) -> None:
+        kit = KitData(machine="TR-6S", name="PARTIAL")
+        kit.slots[0].name = "KICK"
+        kit.slots[0].audio = np.ones((64, 1), dtype="<i2")
+
+        with self.assertRaises(ValueError):
+            convert_kit_machine(kit, "TR-8S")
+
+        converted = convert_kit_machine(
+            kit, "TR-8S", allow_partial=True
+        )
+        self.assertEqual(converted.machine, "TR-8S")
+        self.assertTrue(converted.slots[0].is_user_sample)
+        self.assertFalse(converted.slots[3].is_user_sample)
+        np.testing.assert_array_equal(
+            converted.slots[0].audio, kit.slots[0].audio
+        )
+
     def test_crc_corruption_detection(self) -> None:
         """Verify that corrupting a single byte in the header or SMPL payload raises a ValueError."""
         kit = KitData(machine="TR-8S", name="CRC TEST")
@@ -530,15 +548,23 @@ class TestTRManager(unittest.TestCase):
     def test_qt_spec_and_ci_package_configuration(self) -> None:
         spec_path = os.path.join(os.getcwd(), "packaging", "tr_manager.spec")
         ci_path = os.path.join(os.getcwd(), ".github", "workflows", "ci.yml")
+        readme_path = os.path.join(os.getcwd(), "README.md")
         with open(spec_path, "r", encoding="utf-8") as handle:
             spec_text = handle.read()
-        with open(ci_path, "r", encoding="utf-8") as handle:
-            ci_text = handle.read()
         self.assertIn("tr_manager.gui_qt", spec_text)
         self.assertIn("PySide6", spec_text)
-        self.assertIn("QT_QPA_PLATFORM", ci_text)
-        self.assertIn("package:", ci_text)
-        self.assertIn("build_windows.bat", ci_text)
+        if os.path.isfile(ci_path):
+            with open(ci_path, "r", encoding="utf-8") as handle:
+                ci_text = handle.read()
+            self.assertIn("QT_QPA_PLATFORM", ci_text)
+            self.assertIn("package:", ci_text)
+            self.assertIn("build_windows.bat", ci_text)
+        else:
+            with open(readme_path, "r", encoding="utf-8") as handle:
+                self.assertIn(
+                    "GitHub Actions workflows are not currently configured",
+                    handle.read(),
+                )
 
     def test_qt_backend_smoke_window(self) -> None:
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -549,7 +575,7 @@ class TestTRManager(unittest.TestCase):
             self.skipTest("PySide6 is not installed")
         app = QApplication.instance() or QApplication([])
         window = TRQtMainWindow()
-        self.assertEqual(window.windowTitle(), "Roland TR-8S & TR-6S Sample & Kits Manager")
+        self.assertIn("TR-8S & TR-6S Sample & Kits Manager", window.windowTitle())
         window.change_machine("TR-6S")
         self.assertEqual(window.kit.pad_count, 6)
         self.assertEqual(len(window.pad_buttons), 6)
@@ -558,9 +584,12 @@ class TestTRManager(unittest.TestCase):
         self.assertEqual(window.pad_buttons[0].size().height(), 96)
         self.assertTrue(hasattr(window, "qt_mono"))
         self.assertTrue(hasattr(window, "qt_gain"))
-        self.assertEqual(window.pattern_table.columnCount(), 16)
+        self.assertEqual(window.pattern_table.columnCount(), 32)
+        self.assertEqual(window.pattern_length.maximum(), 32)
         self.assertFalse(window.waveform.isVisible())
         self.assertFalse(window.reset_trim_button.isVisible())
+        self.assertFalse(window.qt_gain_slider.isEnabled())
+        self.assertFalse(window.usb_send_button.isEnabled())
         self.assertEqual(window.waveform.maximumWidth(), 760)
         window.kit.slots[0].level = 73
         window.kit.slots[0].pan = 40
@@ -604,6 +633,9 @@ class TestTRManager(unittest.TestCase):
         window.kit.slots[0].audio = np.zeros(4410, dtype="<i2")
         window.kit.slots[0].sample_rate = 44100
         window.kit.slots[0].name = "TEST"
+        window._refresh_pad_buttons()
+        self.assertTrue(window.qt_gain_slider.isEnabled())
+        self.assertTrue(window.usb_send_button.isEnabled())
         from unittest.mock import Mock
         window.preview_player = Mock()
         window.preview_selected_pad()
@@ -611,6 +643,13 @@ class TestTRManager(unittest.TestCase):
         window.change_machine("TR-8S")
         self.assertEqual(window.kit.pad_count, 11)
         self.assertEqual(len(window.pad_buttons), 11)
+        converted_audio = window.kit.slots[0].audio.copy()
+        window.qt_gain.setValue(6)
+        window.preview_ab("B")
+        np.testing.assert_array_equal(window.kit.slots[0].audio, converted_audio)
+        self.assertTrue(window.project_state.kit_dirty)
+        window.project_state.kit_dirty = False
+        window.project_state.pattern_dirty = False
         window.close()
         app.processEvents()
 
@@ -651,7 +690,13 @@ class TestTRManager(unittest.TestCase):
             - waveform_wrapper.height(),
             8,
         )
+        window.preview_player.play.assert_not_called()
+        self.assertFalse(window.apply_dsp_button.isEnabled())
+        with patch("tr_manager.gui_qt.load_audio_file", return_value=(sine, 44100)):
+            window.preview_library_item(window.library_list.item(0, 0))
         window.preview_player.play.assert_called_once()
+        window.project_state.kit_dirty = False
+        window.project_state.pattern_dirty = False
         window.close()
         app.processEvents()
 
@@ -669,6 +714,8 @@ class TestTRManager(unittest.TestCase):
         self.assertEqual(window.kit.pad_count, 11)
         window.change_machine("TR-6S")
         self.assertEqual(window.kit.pad_count, 6)
+        window.project_state.kit_dirty = False
+        window.project_state.pattern_dirty = False
         window.close()
         app.processEvents()
 

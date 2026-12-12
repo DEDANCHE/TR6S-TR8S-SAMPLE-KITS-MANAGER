@@ -71,6 +71,8 @@ class ProjectState:
     kit: KitData
     pattern: PatternData
     active_project_path: Optional[str] = None
+    active_kit_path: Optional[str] = None
+    active_pattern_path: Optional[str] = None
     kit_dirty: bool = False
     pattern_dirty: bool = False
     selected_pad: int = 0
