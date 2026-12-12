@@ -150,6 +150,12 @@ class AppGuiMixin:
             ".aif",
             ".aiff",
             ".flac",
+            ".mp3",
+            ".ogg",
+            ".opus",
+            ".m4a",
+            ".aac",
+            ".wma",
             ".t8k",
             ".t6k",
             ".t8p",
@@ -176,7 +182,19 @@ class AppGuiMixin:
         audio_paths = [
             path
             for path in paths
-            if os.path.splitext(path)[1].lower() in (".wav", ".aif", ".aiff", ".flac")
+            if os.path.splitext(path)[1].lower()
+            in (
+                ".wav",
+                ".aif",
+                ".aiff",
+                ".flac",
+                ".mp3",
+                ".ogg",
+                ".opus",
+                ".m4a",
+                ".aac",
+                ".wma",
+            )
         ]
         for folder in (path for path in paths if os.path.isdir(path)):
             audio_paths.extend(

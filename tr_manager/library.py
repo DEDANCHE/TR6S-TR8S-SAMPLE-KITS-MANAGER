@@ -21,9 +21,12 @@ from .io_utils import atomic_write_bytes, atomic_write_json, atomic_write_zip, a
 
 from .audio import (
     STANDARD_RATE,
+    SampleEditParams,
     SUPPORTED_AUDIO_EXTENSIONS,
     get_audio_duration,
     load_audio_file,
+    process_sample_audio,
+    process_sample_audio,
     save_wav_file,
     encode_wav_bytes,
 )
@@ -43,6 +46,21 @@ from .format_t8p_t6p import (
 )
 
 SD_SAMPLE_FOLDER_LIMIT = 256  # Hardware limit: max 256 files in ROLAND/TR-8S/SAMPLE or ROLAND/TR-6S/SAMPLE
+
+
+def _safe_export_name(value: str, fallback: str, max_length: int = 16) -> str:
+    """Create a short, filesystem-safe export name for kit and WAV files."""
+    safe = re.sub(r'[<>:"/\\|?*\s]+', "_", str(value).strip())
+    safe = safe.strip("._ ")
+    if not safe:
+        safe = fallback
+    safe = safe[:max_length].rstrip("._ ")
+    return safe or fallback[:max_length]
+
+
+def _suffixed_export_name(base_name: str, suffix: int, max_length: int = 16) -> str:
+    suffix_text = f"_{suffix}"
+    return f"{base_name[: max_length - len(suffix_text)].rstrip('._ ')}{suffix_text}"
 
 # Keyword rules mapping filenames/folder names to (UI category label, Roland TONE category index, preferred pad IDs)
 CATEGORY_RULES: List[Tuple[str, int, set, Tuple[str, ...]]] = [
@@ -348,7 +366,12 @@ def extract_kit_samples_to_wav(kit_path: str, output_dir: str) -> List[str]:
         if slot.is_user_sample:
             safe_name = re.sub(r'[<>:"/\\|?*]+', "_", slot.name.strip() or f"Pad_{i + 1}_{slot.pad_id}")
             out_wav = os.path.join(output_dir, f"{i + 1:02d}_{slot.pad_id}_{safe_name}.wav")
-            save_wav_file(out_wav, slot.audio, slot.sample_rate)
+            export_pcm, export_sr = process_sample_audio(
+                slot.audio,
+                slot.sample_rate,
+                SampleEditParams(),
+            )
+            save_wav_file(out_wav, export_pcm, export_sr)
             written.append(out_wav)
 
     return written
@@ -442,14 +465,20 @@ def export_kit_to_sd_card(
     also_export_wav_samples: bool = False,
 ) -> Dict[str, object]:
     """Export a KitData directly to a TR-8S or TR-6S SD card folder structure."""
+    if not kit.is_complete:
+        raise ValueError(
+            f"A {kit.extension} kit requires samples on all "
+            f"{kit.pad_count} pads ({kit.user_sample_count} loaded)."
+        )
+    serialize_kit(kit)
     paths = resolve_sd_card_paths(sd_dir, kit.machine)
-    safe_kit_name = re.sub(r'[<>:"/\\|?*\s]+', "_", kit.name.strip() or "USER_KIT")
+    safe_kit_name = _safe_export_name(kit.name, "USER_KIT", 16)
     kit_name = safe_kit_name
     suffix = 2
     kit_file_path = os.path.join(paths["kit_dir"], f"{kit_name}{kit.extension}")
     kit_txt_path = os.path.splitext(kit_file_path)[0] + ".txt"
     while os.path.exists(kit_file_path) or os.path.exists(kit_txt_path):
-        kit_name = f"{safe_kit_name}_{suffix}"
+        kit_name = _suffixed_export_name(safe_kit_name, suffix, 16)
         kit_file_path = os.path.join(paths["kit_dir"], f"{kit_name}{kit.extension}")
         kit_txt_path = os.path.splitext(kit_file_path)[0] + ".txt"
         suffix += 1
@@ -466,15 +495,21 @@ def export_kit_to_sd_card(
             if slot.is_user_sample:
                 if len(used_names) >= SD_SAMPLE_FOLDER_LIMIT:
                     break
-                safe_sname = re.sub(r'[<>:"/\\|?*]+', "_", slot.name.strip() or slot.pad_id)
+                safe_sname = _safe_export_name(slot.name, slot.pad_id, 16)
                 base_name = f"{slot.pad_id}_{safe_sname}".strip("_")
+                base_name = base_name[:16].rstrip("._ ")
                 wav_name = f"{base_name}.wav"
                 suffix = 2
                 while wav_name.casefold() in used_names:
-                    wav_name = f"{base_name}_{suffix}.wav"
+                    wav_name = f"{_suffixed_export_name(base_name, suffix, 16)}.wav"
                     suffix += 1
                 wav_path = os.path.join(paths["sample_dir"], wav_name)
-                save_wav_file(wav_path, slot.audio, slot.sample_rate)
+                export_pcm, export_sr = process_sample_audio(
+                    slot.audio,
+                    slot.sample_rate,
+                    SampleEditParams(),
+                )
+                save_wav_file(wav_path, export_pcm, export_sr)
                 used_names.add(wav_name.casefold())
                 exported_wavs.append(wav_path)
 
@@ -503,7 +538,12 @@ def export_sd_card_ready_zip(
           01_BD_<SampleName>.wav
           ...
     """
-    safe_kit_name = re.sub(r'[<>:"/\\|?*\s]+', "_", kit.name.strip() or "USER_KIT")
+    if not kit.is_complete:
+        raise ValueError(
+            f"A {kit.extension} kit requires samples on all "
+            f"{kit.pad_count} pads ({kit.user_sample_count} loaded)."
+        )
+    safe_kit_name = _safe_export_name(kit.name, "USER_KIT", 16)
     machine_dir = "TR-6S" if kit.machine == "TR-6S" else "TR-8S"
     kit_archive_prefix = f"ROLAND/{machine_dir}/KIT"
     sample_archive_prefix = f"ROLAND/{machine_dir}/SAMPLE"
@@ -518,9 +558,16 @@ def export_sd_card_ready_zip(
     if also_export_wav_samples:
         for idx, slot in enumerate(kit.slots[: kit.pad_count]):
             if slot.is_user_sample:
-                safe_sname = re.sub(r'[<>:"/\\|?*]+', "_", slot.name.strip() or slot.pad_id)
+                if len(exported_wavs) >= SD_SAMPLE_FOLDER_LIMIT:
+                    break
+                safe_sname = _safe_export_name(slot.name, slot.pad_id, 16)
                 wav_filename = f"{idx + 1:02d}_{slot.pad_id}_{safe_sname}.wav"
-                wav_bytes = encode_wav_bytes(slot.audio, slot.sample_rate)
+                export_pcm, export_sr = process_sample_audio(
+                    slot.audio,
+                    slot.sample_rate,
+                    SampleEditParams(),
+                )
+                wav_bytes = encode_wav_bytes(export_pcm, export_sr)
                 entries.append((f"{sample_archive_prefix}/{wav_filename}", wav_bytes))
                 exported_wavs.append(wav_filename)
     atomic_write_zip(output_zip_path, entries)
@@ -952,7 +999,9 @@ def generate_smart_kit(
     # Filter available audio items (exclude kit files)
     audio_items = [it for it in items if not it.is_kit_file and os.path.isfile(it.path)]
     if not audio_items:
-        raise ValueError("No imported WAV/AIFF/FLAC samples are available.")
+        raise ValueError(
+            "No imported WAV/AIFF/FLAC/MP3/OGG/Opus/M4A/AAC/WMA samples are available."
+        )
 
     # Map category_label to list of items
     cat_to_items: Dict[str, List[LibraryItem]] = {}

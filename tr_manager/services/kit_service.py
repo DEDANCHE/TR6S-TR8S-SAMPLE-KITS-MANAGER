@@ -26,6 +26,17 @@ class KitService:
         return read_kit_file(path)
 
     def save(self, path: str, kit: KitData) -> tuple[str, Optional[str]]:
+        if not kit.is_complete:
+            raise ValueError(
+                f"A {kit.extension} kit requires samples on all "
+                f"{kit.pad_count} pads ({kit.user_sample_count} loaded)."
+            )
+        actual_extension = os.path.splitext(path)[1].lower()
+        if actual_extension in (".t8k", ".t6k") and actual_extension != kit.extension:
+            raise ValueError(
+                f"Cannot save a {kit.machine} kit with the '{actual_extension}' extension; "
+                f"use {kit.extension}."
+            )
         if not path.lower().endswith((".t8k", ".t6k")):
             path += kit.extension
         return write_kit_file(path, kit, write_companion_txt=True)
@@ -67,7 +78,6 @@ class KitService:
         machine: str = "TR-8S",
         name: str = "USER KIT",
         mono: bool = False,
-        rate_22k: bool = False,
         fit_one_block: bool = False,
         normalize: bool = False,
     ) -> KitData:
@@ -80,13 +90,15 @@ class KitService:
             and not f.startswith("._")
         ]
         if not files:
-            raise ValueError(f"No WAV/AIFF/FLAC files found in {folder}")
+            raise ValueError(
+                "No WAV/AIFF/FLAC/MP3/OGG/Opus/M4A/AAC/WMA files found in "
+                f"{folder}"
+            )
 
         kit = self.create(machine, name)
         mapping = smart_assign_files_to_pads(files, machine)
         params = SampleEditParams(
             mono=mono,
-            rate_22k=rate_22k,
             fit_one_block=fit_one_block,
             normalize=normalize,
         )

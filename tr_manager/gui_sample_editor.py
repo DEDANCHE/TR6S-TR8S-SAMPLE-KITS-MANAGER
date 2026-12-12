@@ -45,7 +45,7 @@ class SampleEditorGuiMixin:
                 self,
                 "Load Sample",
                 "",
-                "Audio (*.wav *.aif *.aiff *.flac)",
+                "Audio (*.wav *.aif *.aiff *.flac *.mp3 *.ogg *.opus *.m4a *.aac *.wma)",
             )
             if not path:
                 return

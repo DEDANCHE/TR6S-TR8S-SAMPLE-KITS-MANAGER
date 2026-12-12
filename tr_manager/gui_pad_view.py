@@ -119,21 +119,25 @@ class PadViewMixin:
                 f"{memory_bytes / 1024:.0f} KiB allocated across "
                 f"{len(loaded_slots)} sample pad(s)"
             )
-        has_samples = bool(loaded_slots)
+        is_complete = self.kit.is_complete
         for action in (
             getattr(self, "save_kit_action", None),
             getattr(self, "save_kit_as_action", None),
         ):
             if action is not None:
-                action.setEnabled(has_samples)
+                action.setEnabled(is_complete)
         for button in (
             getattr(self, "save_kit_bottom_button", None),
+        ):
+            if button is not None:
+                button.setEnabled(is_complete)
+        for button in (
             getattr(self, "send_usb_button", None),
             getattr(self, "usb_preflight_button", None),
             getattr(self, "usb_send_button", None),
         ):
             if button is not None:
-                button.setEnabled(has_samples)
+                button.setEnabled(is_complete)
 
         index = self._selected_pad_index()
         if index < len(defs):

@@ -3,10 +3,10 @@
 Supports:
 - Reading WAV (8/16/24/32-bit PCM, 32/64-bit IEEE float, WAVE_FORMAT_EXTENSIBLE),
   AIFF/AIFC (8/16/24/32-bit big/little endian), and FLAC (via soundfile or ffmpeg).
-- Writing 16-bit 44.1 kHz / 22.05 kHz WAV files for SD card export and preview.
+- Writing 16-bit 44.1 kHz WAV files for SD card export and preview.
 - Non-destructive sample processing chain for TR-8S / TR-6S pads:
   Trim -> Mono -> HPF/LPF (4th-order Butterworth) -> Normalize -> Gain ->
-  Fit-to-1-Block (128 KB) -> S-curve Fade In/Out -> 3ms De-click -> 22.05 kHz Downsample.
+  Fit-to-1-Block (128 KB) -> S-curve Fade In/Out -> 3ms De-click -> 44.1 kHz PCM16.
 - Cross-platform non-blocking audio preview on Windows (winsound), macOS (afplay), and Linux (paplay/aplay).
 """
 
@@ -40,9 +40,19 @@ except ImportError:
 
 from .format_t8k_t6k import BLOCK_SIZE
 
-SUPPORTED_AUDIO_EXTENSIONS = (".wav", ".aif", ".aiff", ".flac")
+SUPPORTED_AUDIO_EXTENSIONS = (
+    ".wav",
+    ".aif",
+    ".aiff",
+    ".flac",
+    ".mp3",
+    ".ogg",
+    ".opus",
+    ".m4a",
+    ".aac",
+    ".wma",
+)
 STANDARD_RATE = 44100
-LOFI_RATE = 22050
 FRAMES_PER_BLOCK_MONO = BLOCK_SIZE // 2  # 65,536 int16 samples per 128 KB block
 
 
@@ -58,7 +68,6 @@ class SampleEditParams:
     gain_db: float = 0.0          # -12.0 .. +12.0 dB
     normalize: bool = False       # Peak normalize to 0 dBFS
     mono: bool = False            # Convert stereo to mono (halves memory blocks)
-    rate_22k: bool = False        # Store at 22,050 Hz (halves memory blocks)
     fit_one_block: bool = False   # Fit into 1 hardware block (128 KB) with 30 ms fade-out
     pitch_semitones: float = 0.0  # -12.0 .. +12.0 semitones
     reverse: bool = False         # Reverse playback
@@ -74,7 +83,6 @@ class SampleEditParams:
             and abs(self.gain_db) < 1e-4
             and not self.normalize
             and not self.mono
-            and not self.rate_22k
             and not self.fit_one_block
             and abs(self.pitch_semitones) < 1e-3
             and not self.reverse
@@ -277,11 +285,22 @@ def _read_aiff_native(path: str) -> Tuple[np.ndarray, int]:
 
 
 def load_audio_file(path: str, target_rate: int = STANDARD_RATE) -> Tuple[np.ndarray, int]:
-    """Load WAV, AIFF, or FLAC audio file and return (float32 array (frames, channels), sample_rate).
+    """Load WAV, AIFF, FLAC, or MP3 audio and return (float32 array (frames, channels), sample_rate).
 
     Resamples automatically to `target_rate` (default 44100 Hz) if the source sample rate differs.
     """
     ext = os.path.splitext(path)[1].lower()
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"Audio file not found: {path}")
+    if ext not in SUPPORTED_AUDIO_EXTENSIONS:
+        raise ValueError(
+            f"Unsupported audio format '{ext or '(none)'}'; "
+            "use WAV, AIFF/AIF, FLAC, MP3, OGG/Opus, M4A/AAC or WMA."
+        )
+    if target_rate not in (0, STANDARD_RATE):
+        raise ValueError(
+            f"Unsupported target sample rate {target_rate}; use 44100 Hz."
+        )
     arr: Optional[np.ndarray] = None
     sr: int = STANDARD_RATE
 
@@ -304,21 +323,46 @@ def load_audio_file(path: str, target_rate: int = STANDARD_RATE) -> Tuple[np.nda
                 with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
                     tmp_path = tmp.name
                 try:
+                    ffmpeg_args = [ffmpeg_bin, "-y", "-i", path]
+                    if target_rate:
+                        ffmpeg_args.extend(["-ar", str(target_rate)])
+                    ffmpeg_args.append(tmp_path)
                     subprocess.run(
-                        [ffmpeg_bin, "-y", "-i", path, "-ar", str(target_rate), "-ac", "2", tmp_path],
+                        ffmpeg_args,
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,
                         check=True,
+                        timeout=120,
                     )
                     arr, sr = _read_wav_native(tmp_path)
+                except subprocess.TimeoutExpired as exc:
+                    raise ValueError(
+                        f"Timed out decoding '{os.path.basename(path)}' with ffmpeg."
+                    ) from exc
+                except subprocess.CalledProcessError as exc:
+                    raise ValueError(
+                        f"ffmpeg could not decode '{os.path.basename(path)}'."
+                    ) from exc
                 finally:
                     if os.path.exists(tmp_path):
                         os.remove(tmp_path)
             else:
                 raise ValueError(
-                    f"Cannot decode '{os.path.basename(path)}': install 'soundfile' or 'ffmpeg' for FLAC support."
+                    f"Cannot decode '{os.path.basename(path)}': install 'soundfile' or 'ffmpeg' for FLAC/MP3 support."
                 )
 
+    if arr is None or arr.shape[0] == 0:
+        raise ValueError(f"Audio file contains no samples: {path}")
+    if arr.ndim == 1:
+        arr = arr[:, np.newaxis]
+    if arr.shape[1] < 1:
+        raise ValueError(f"Audio file has no channels: {path}")
+    if arr.shape[1] > 2:
+        arr = arr[:, :2]
+    arr = np.nan_to_num(arr, nan=0.0, posinf=1.0, neginf=-1.0)
+    arr = np.clip(arr, -1.0, 1.0).astype(np.float32)
+    if sr <= 0:
+        raise ValueError(f"Invalid sample rate in audio file: {path}")
     if target_rate and sr != target_rate and arr.shape[0] > 0:
         arr = resample_audio(arr, sr, target_rate)
         sr = target_rate
@@ -363,6 +407,10 @@ def get_audio_duration(path: str) -> float:
 
 def resample_audio(audio: np.ndarray, orig_sr: int, target_sr: int) -> np.ndarray:
     """Resample float32 audio (frames, channels) from orig_sr to target_sr."""
+    if orig_sr <= 0 or target_sr <= 0:
+        raise ValueError(
+            f"Invalid resampling range: {orig_sr} Hz -> {target_sr} Hz"
+        )
     if orig_sr == target_sr or audio.shape[0] == 0:
         return audio
     if sp_signal is not None:
@@ -460,13 +508,26 @@ def process_sample_audio(
     5. Fit to 1 Block (truncates to 65,536 frames at output rate with 30 ms S-curve fade-out)
     6. User S-curve Fade-In & Fade-Out
     7. Automatic 3 ms de-click micro-fade at non-zero cut boundaries
-    8. 22.05 kHz Downsampling (if params.rate_22k) and conversion to 16-bit signed PCM
+    8. Conversion to 44.1 kHz 16-bit signed PCM
     """
     arr = np.asarray(source_audio, dtype=np.float32)
     if arr.ndim == 1:
         arr = arr[:, np.newaxis]
+    if arr.ndim != 2:
+        raise ValueError(
+            f"Source audio must be mono or stereo; received {arr.ndim} dimensions."
+        )
+    if arr.shape[1] not in (1, 2):
+        raise ValueError(
+            f"Source audio must have 1 or 2 channels; received {arr.shape[1]}."
+        )
+    if int(source_sr) < 8000 or int(source_sr) > 192000:
+        raise ValueError(
+            f"Unsupported source sample rate {source_sr}; use a rate between 8000 and 192000 Hz."
+        )
     if arr.shape[0] == 0:
         return np.zeros((1, 1), dtype="<i2"), STANDARD_RATE
+    arr = np.nan_to_num(arr, nan=0.0, posinf=1.0, neginf=-1.0)
 
     # If source is already int16 scale, normalize to float32 [-1, 1]
     if np.issubdtype(source_audio.dtype, np.integer):
@@ -518,9 +579,8 @@ def process_sample_audio(
         x = x * (10.0 ** (params.gain_db / 20.0))
 
     # Fit to 1 hardware block (65,536 mono frames at target rate)
-    # Note: If 22.05 kHz is active, 1 block holds 2x duration (131,072 frames @ 44.1 kHz before 2x decimation)
     ch = x.shape[1]
-    max_frames_at_44k = (FRAMES_PER_BLOCK_MONO // ch) * (2 if params.rate_22k else 1)
+    max_frames_at_44k = FRAMES_PER_BLOCK_MONO // ch
     if params.fit_one_block and x.shape[0] > max_frames_at_44k:
         x = x[:max_frames_at_44k].copy()
         fit_fade_len = min(x.shape[0], int(round(0.030 * source_sr)))  # 30 ms fade
@@ -545,14 +605,8 @@ def process_sample_audio(
         if cut_end and params.fade_out_ms <= 0.0 and np.max(np.abs(x[-1])) > 1e-3:
             x[-declick_len:] *= _s_curve(declick_len)[::-1, np.newaxis]
 
-    # 22.05 kHz Lo-Fi / Memory-Saver mode
-    out_sr = STANDARD_RATE
-    if params.rate_22k:
-        x = resample_audio(x, STANDARD_RATE, LOFI_RATE)
-        out_sr = LOFI_RATE
-
     pcm16 = np.clip(np.round(x * 32767.0), -32768, 32767).astype("<i2")
-    return pcm16, out_sr
+    return pcm16, STANDARD_RATE
 
 
 def encode_wav_bytes(audio_int16: np.ndarray, sample_rate: int = STANDARD_RATE) -> bytes:
@@ -560,6 +614,21 @@ def encode_wav_bytes(audio_int16: np.ndarray, sample_rate: int = STANDARD_RATE) 
     arr = np.asarray(audio_int16, dtype="<i2")
     if arr.ndim == 1:
         arr = arr[:, np.newaxis]
+    if arr.ndim != 2 or arr.shape[1] not in (1, 2):
+        raise ValueError("Exported WAV audio must be mono or stereo.")
+    if int(sample_rate) < 8000 or int(sample_rate) > 192000:
+        raise ValueError(
+            f"Unsupported export sample rate {sample_rate}; use 44100 Hz."
+        )
+    if int(sample_rate) != STANDARD_RATE:
+        arr, _ = process_sample_audio(
+            arr,
+            int(sample_rate),
+            SampleEditParams(),
+        )
+        sample_rate = STANDARD_RATE
+    else:
+        arr = np.nan_to_num(arr, nan=0, posinf=32767, neginf=-32768)
     frames, channels = arr.shape
     interleaved_bytes = np.ascontiguousarray(arr, dtype="<i2").tobytes()
     data_size = len(interleaved_bytes)

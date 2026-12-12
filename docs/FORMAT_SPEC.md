@@ -68,7 +68,7 @@ Every top-level chunk (`NAME`, `KIT `, `TONE`, `PCMT`, `WAVE`) starts with a 32-
      * `0x0C` (`uint32`): Start frame (`0`).
      * `0x10` (`uint32`): End frame (`n - 1`).
      * `0x14` (`uint32`): Loop end frame (`n - 1`).
-     * `0x18` (`uint32`): Sample rate in Hz (`44100` or `22050`).
+     * `0x18` (`uint32`): Sample rate in Hz (`44100`).
      * `0x1C` (`uint8`): Channels (`1` = Mono, `2` = Stereo).
      * `0x1D` (`uint8`): Format constant (`0x12`).
      * `0x1E..0x1F` (2 B): `0x0000`.

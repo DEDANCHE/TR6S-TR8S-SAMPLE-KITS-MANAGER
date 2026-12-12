@@ -329,16 +329,17 @@ class WorkstationBuilderMixin:
         self.library_count_label.setObjectName("sampleName")
         library_header.addWidget(self.library_count_label)
         library_header.addStretch()
-        rescan = QPushButton("Rescan")
-        rescan.clicked.connect(self.rescan_library)
-        add_folder = QPushButton("Add Folder")
+        refresh = QPushButton("Refresh")
+        refresh.setToolTip("Scan the selected folder and add only newly discovered files")
+        refresh.clicked.connect(self.refresh_library)
+        add_folder = QPushButton("Choose Folder")
         add_folder.clicked.connect(self.add_library_folder)
         clear_library = QPushButton("Clear")
         clear_library.setToolTip(
-            "Clear the library window without removing configured folders"
+            "Clear the library window without changing the selected folder"
         )
         clear_library.clicked.connect(self.clear_library_view)
-        library_header.addWidget(rescan)
+        library_header.addWidget(refresh)
         library_header.addWidget(add_folder)
         library_header.addWidget(clear_library)
         library_layout.addLayout(library_header)
@@ -365,7 +366,9 @@ class WorkstationBuilderMixin:
         self.library_filter_timer.setSingleShot(True)
         self.library_filter_timer.setInterval(150)
         self.library_filter_timer.timeout.connect(self.filter_library)
-        self.library_search.textChanged.connect(lambda: self.library_filter_timer.start())
+        self.library_search.textChanged.connect(
+            lambda: self.library_filter_timer.start()
+        )
         library_layout.addWidget(self.library_search)
 
         filter_row = QHBoxLayout()
@@ -392,7 +395,9 @@ class WorkstationBuilderMixin:
         for column, width in enumerate((220, 92, 72, 58)):
             self.library_list.setColumnWidth(column, width)
         self.library_list.horizontalHeader().setStretchLastSection(True)
-        self.library_list.selectionModel().currentChanged.connect(self._library_current_changed)
+        self.library_list.selectionModel().currentChanged.connect(
+            self._library_current_changed
+        )
         self.library_list.clicked.connect(self.preview_library_waveform)
         self.library_list.doubleClicked.connect(self.load_library_item)
         library_layout.addWidget(self.library_list, 1)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import struct
+import subprocess
 import tempfile
 import unittest
 import zipfile
@@ -21,7 +22,6 @@ from tr_manager.recovery import ProjectRecovery, update_recent_projects
 from tr_manager.jobs import JobManager
 
 from tr_manager.audio import (
-    LOFI_RATE,
     STANDARD_RATE,
     SampleEditParams,
     load_audio_file,
@@ -112,13 +112,13 @@ class TestTRManager(unittest.TestCase):
         kit.slots[0].sample_rate = 44100
         kit.slots[0].category = 1
 
-        # Pad 1 (SD): Stereo 22.05 kHz (verify planar L/R non-interleaved storage)
+        # Pad 1 (SD): Stereo 44.1 kHz planar storage
         left = np.full(500, 1234, dtype="<i2")
         right = np.full(500, -5678, dtype="<i2")
         snare_stereo = np.column_stack([left, right])
         kit.slots[1].name = "STEREO SNARE"
         kit.slots[1].audio = snare_stereo
-        kit.slots[1].sample_rate = 22050
+        kit.slots[1].sample_rate = 44100
         kit.slots[1].category = 2
         fill_all_pads(kit)
 
@@ -141,7 +141,7 @@ class TestTRManager(unittest.TestCase):
 
         # Check Pad 1 (stereo planar)
         self.assertEqual(loaded.slots[1].name, "STEREO SNARE")
-        self.assertEqual(loaded.slots[1].sample_rate, 22050)
+        self.assertEqual(loaded.slots[1].sample_rate, 44100)
         self.assertEqual(loaded.slots[1].channels, 2)
         self.assertEqual(loaded.slots[1].category, 2)
         np.testing.assert_array_equal(loaded.slots[1].audio, snare_stereo)
@@ -205,6 +205,8 @@ class TestTRManager(unittest.TestCase):
         kit = KitData(machine="TR-6S", name="PARTIAL")
         kit.slots[0].name = "KICK"
         kit.slots[0].audio = np.ones((64, 1), dtype="<i2")
+        self.assertFalse(kit.is_complete)
+        self.assertEqual(kit.user_sample_count, 1)
 
         with self.assertRaises(ValueError):
             convert_kit_machine(kit, "TR-8S")
@@ -218,6 +220,18 @@ class TestTRManager(unittest.TestCase):
         np.testing.assert_array_equal(
             converted.slots[0].audio, kit.slots[0].audio
         )
+
+    def test_partial_kit_save_is_rejected_by_service(self) -> None:
+        from tr_manager.services import KitService
+
+        kit = KitData(machine="TR-8S", name="PARTIAL SAVE")
+        kit.slots[0].name = "KICK"
+        kit.slots[0].audio = np.ones((64, 1), dtype="<i2")
+        output = os.path.join(self.tmp_dir, "Partial.t8k")
+
+        with self.assertRaises(ValueError):
+            KitService().save(output, kit)
+        self.assertFalse(os.path.exists(output))
 
     def test_crc_corruption_detection(self) -> None:
         """Verify that corrupting a single byte in the header or SMPL payload raises a ValueError."""
@@ -244,8 +258,363 @@ class TestTRManager(unittest.TestCase):
         with self.assertRaises(ValueError):
             serialize_kit(empty_kit)
 
+    def test_kit_extension_must_match_machine(self) -> None:
+        kit = KitData(machine="TR-6S", name="MATCH TEST")
+        kit.slots[0].name = "KICK"
+        kit.slots[0].audio = np.ones((64, 1), dtype="<i2")
+        fill_all_pads(kit)
+
+        wrong_path = os.path.join(self.tmp_dir, "Wrong.t8k")
+        with self.assertRaises(ValueError):
+            write_kit_file(wrong_path, kit)
+        self.assertFalse(os.path.exists(wrong_path))
+
+        right_path = os.path.join(self.tmp_dir, "Correct.t6k")
+        k_path, txt_path = write_kit_file(right_path, kit)
+        self.assertTrue(os.path.isfile(k_path))
+        self.assertTrue(os.path.isfile(txt_path))
+        loaded = read_kit_file(k_path)
+        self.assertEqual(loaded.machine, "TR-6S")
+        self.assertEqual(loaded.pad_count, 6)
+
+    def test_export_names_are_short_and_collision_safe(self) -> None:
+        kit = KitData(
+            machine="TR-8S",
+            name="A very long kit name that exceeds sixteen characters",
+        )
+        fill_all_pads(kit)
+        kit.slots[0].name = "A very long sample name"
+
+        sd_root = os.path.join(self.tmp_dir, "ExportNames")
+        first = export_kit_to_sd_card(sd_root, kit, also_export_wav_samples=True)
+        first_name = os.path.splitext(os.path.basename(first["kit_path"]))[0]
+        self.assertLessEqual(len(first_name), 16)
+        wav_names = [os.path.basename(path) for path in first["wav_paths"]]
+        self.assertTrue(all(len(os.path.splitext(name)[0]) <= 16 for name in wav_names))
+
+        second = export_kit_to_sd_card(sd_root, kit, also_export_wav_samples=True)
+        second_name = os.path.splitext(os.path.basename(second["kit_path"]))[0]
+        self.assertNotEqual(first_name, second_name)
+
+        zip_path = os.path.join(self.tmp_dir, "Names.zip")
+        zip_result = export_sd_card_ready_zip(
+            zip_path,
+            kit,
+            also_export_wav_samples=True,
+        )
+        self.assertLessEqual(len(zip_result["kit_name"]), 16)
+        with zipfile.ZipFile(zip_path, "r") as archive:
+            wav_entries = [
+                name
+                for name in archive.namelist()
+                if name.endswith(".wav")
+            ]
+        self.assertEqual(len(wav_entries), len(kit.slots))
+
+    def test_exported_wavs_are_pcm16_at_44100_hz(self) -> None:
+        import wave
+
+        kit = KitData(machine="TR-8S", name="WAV EXPORT")
+        fill_all_pads(kit)
+        kit.slots[0].audio = np.column_stack([
+            np.ones(500, dtype="<i2") * 1000,
+            np.ones(500, dtype="<i2") * -1000,
+        ])
+        kit.slots[0].sample_rate = 22050
+
+        sd_root = os.path.join(self.tmp_dir, "WavExport")
+        result = export_kit_to_sd_card(
+            sd_root,
+            kit,
+            also_export_wav_samples=True,
+        )
+        with wave.open(result["wav_paths"][0], "rb") as wav_file:
+            self.assertEqual(wav_file.getframerate(), STANDARD_RATE)
+            self.assertEqual(wav_file.getsampwidth(), 2)
+            self.assertEqual(wav_file.getnchannels(), 2)
+
+        zip_path = os.path.join(self.tmp_dir, "WavExport.zip")
+        zip_result = export_sd_card_ready_zip(
+            zip_path,
+            kit,
+            also_export_wav_samples=True,
+        )
+        with zipfile.ZipFile(zip_path, "r") as archive:
+            wav_name = next(
+                name
+                for name in archive.namelist()
+                if "/01_BD_" in name and name.endswith(".wav")
+            )
+            wav_path = os.path.join(self.tmp_dir, "zip_export.wav")
+            with open(wav_path, "wb") as handle:
+                handle.write(archive.read(wav_name))
+        with wave.open(wav_path, "rb") as wav_file:
+            self.assertEqual(wav_file.getframerate(), STANDARD_RATE)
+            self.assertEqual(wav_file.getsampwidth(), 2)
+            self.assertEqual(wav_file.getnchannels(), 2)
+        self.assertGreater(zip_result["wav_count"], 0)
+
+    def test_ready_zip_export_respects_sample_folder_limit(self) -> None:
+        kit = KitData(machine="TR-8S", name="LIMITED ZIP")
+        fill_all_pads(kit)
+        zip_path = os.path.join(self.tmp_dir, "Limited.zip")
+
+        import tr_manager.library as library_module
+        from unittest.mock import patch
+        with patch.object(library_module, "SD_SAMPLE_FOLDER_LIMIT", 2):
+            result = export_sd_card_ready_zip(zip_path, kit)
+        self.assertEqual(result["wav_count"], 2)
+        with zipfile.ZipFile(zip_path, "r") as archive:
+            wav_entries = [
+                name
+                for name in archive.namelist()
+                if name.endswith(".wav")
+            ]
+        self.assertEqual(len(wav_entries), 2)
+
+    def test_invalid_audio_shapes_rates_and_partial_export_are_rejected(self) -> None:
+        kit = KitData(machine="TR-8S", name="INVALID")
+        slot = kit.slots[0]
+        slot.name = "BAD"
+        slot.audio = np.ones((64, 1, 1), dtype="<i2")
+        slot.sample_rate = 44100
+        fill_all_pads(kit)
+        slot.audio = np.ones((64, 1, 1), dtype="<i2")
+        with self.assertRaises(ValueError):
+            serialize_kit(kit)
+
+        fill_all_pads(kit)
+        kit.slots[0].audio = np.ones((64, 3), dtype="<i2")
+        with self.assertRaises(ValueError):
+            serialize_kit(kit)
+
+        fill_all_pads(kit)
+        for i, slot in enumerate(kit.slots):
+            slot.audio = np.ones((64, 1), dtype="<i2")
+            slot.name = f"VALID 48K {i + 1}"
+            slot.sample_rate = 48000
+        binary, _ = serialize_kit(kit)
+        loaded = read_kit_bytes(binary)
+        self.assertEqual(loaded.slots[0].sample_rate, STANDARD_RATE)
+        kit.slots[0].sample_rate = 96000
+        binary, _ = serialize_kit(kit)
+        loaded = read_kit_bytes(binary)
+        self.assertEqual(loaded.slots[0].sample_rate, STANDARD_RATE)
+
+        partial = KitData(machine="TR-6S", name="PARTIAL EXPORT")
+        partial.slots[0].audio = np.ones((64, 1), dtype="<i2")
+        partial.slots[0].name = "KICK"
+        with self.assertRaises(ValueError):
+            export_kit_to_sd_card(
+                os.path.join(self.tmp_dir, "partial_sd"),
+                partial,
+            )
+        with self.assertRaises(ValueError):
+            export_sd_card_ready_zip(
+                os.path.join(self.tmp_dir, "partial.zip"),
+                partial,
+            )
+
+    def test_import_formats_normalize_to_hardware_rates(self) -> None:
+        mono_path = os.path.join(self.tmp_dir, "mono_48k.wav")
+        t = np.linspace(0.0, 0.25, 12000, endpoint=False)
+        mono = (np.sin(2 * np.pi * 440 * t) * 20000).astype("<i2")
+        save_wav_file(mono_path, mono, 48000)
+
+        arr, sr = load_audio_file(mono_path, target_rate=STANDARD_RATE)
+        self.assertEqual(sr, STANDARD_RATE)
+        self.assertEqual(arr.shape[1], 1)
+        pcm, out_sr = process_sample_audio(arr, sr, SampleEditParams())
+        self.assertEqual(out_sr, STANDARD_RATE)
+        self.assertEqual(pcm.dtype, np.dtype("<i2"))
+        self.assertTrue(pcm.ndim == 2 and pcm.shape[1] in (1, 2))
+
+        stereo_path = os.path.join(self.tmp_dir, "stereo_96k.wav")
+        left = (np.sin(2 * np.pi * 220 * t) * 12000).astype("<i2")
+        right = (np.cos(2 * np.pi * 330 * t) * 12000).astype("<i2")
+        save_wav_file(stereo_path, np.column_stack([left, right]), 96000)
+        stereo, stereo_sr = load_audio_file(stereo_path, target_rate=STANDARD_RATE)
+        self.assertEqual(stereo_sr, STANDARD_RATE)
+        self.assertEqual(stereo.shape[1], 2)
+
+        mono_44k, mono_44k_sr = process_sample_audio(
+            stereo,
+            stereo_sr,
+            SampleEditParams(mono=True),
+        )
+        self.assertEqual(mono_44k_sr, STANDARD_RATE)
+        self.assertEqual(mono_44k.shape[1], 1)
+
+        with self.assertRaises(FileNotFoundError):
+            load_audio_file(os.path.join(self.tmp_dir, "missing.wav"))
+        with self.assertRaises(ValueError):
+            process_sample_audio(
+                np.zeros((64, 3), dtype=np.float32),
+                STANDARD_RATE,
+                SampleEditParams(),
+            )
+        pcm_48k, sr_48k = process_sample_audio(
+            np.zeros((64, 1), dtype=np.float32),
+            48000,
+            SampleEditParams(),
+        )
+        self.assertEqual(sr_48k, STANDARD_RATE)
+        self.assertEqual(pcm_48k.shape[1], 1)
+
+    def test_ffmpeg_fallback_preserves_stereo_and_target_rate(self) -> None:
+        import tr_manager.audio as audio_module
+        from unittest.mock import patch
+
+        source = os.path.join(self.tmp_dir, "source.ogg")
+        with open(source, "wb") as handle:
+            handle.write(b"OggS")
+
+        stereo = np.column_stack([
+            np.ones(1000, dtype=np.float32) * 0.25,
+            np.ones(1000, dtype=np.float32) * -0.25,
+        ])
+        captured = {}
+
+        def fake_run(args, **kwargs):
+            captured["args"] = list(args)
+            return subprocess.CompletedProcess(args, 0)
+
+        with (
+            patch.object(audio_module, "sf", None),
+            patch.object(audio_module.shutil, "which", return_value="/usr/bin/ffmpeg"),
+            patch.object(audio_module.subprocess, "run", side_effect=fake_run),
+            patch.object(
+                audio_module,
+                "_read_wav_native",
+                return_value=(stereo, 48000),
+            ),
+        ):
+            arr, sr = audio_module.load_audio_file(
+                source,
+                target_rate=audio_module.STANDARD_RATE,
+            )
+
+        self.assertEqual(arr.shape[1], 2)
+        self.assertEqual(sr, audio_module.STANDARD_RATE)
+        self.assertIn("-ar", captured["args"])
+        self.assertIn("44100", captured["args"])
+        self.assertNotIn("-ac", captured["args"])
+        self.assertNotIn("2", captured["args"][captured["args"].index("-i") + 2:])
+
+    def test_extended_compressed_import_extensions_are_supported(self) -> None:
+        from tr_manager.audio import SUPPORTED_AUDIO_EXTENSIONS
+
+        expected = {
+            ".wav",
+            ".aif",
+            ".aiff",
+            ".flac",
+            ".mp3",
+            ".ogg",
+            ".opus",
+            ".m4a",
+            ".aac",
+            ".wma",
+        }
+        self.assertTrue(expected.issubset(set(SUPPORTED_AUDIO_EXTENSIONS)))
+
+        ffmpeg = shutil.which("ffmpeg")
+        if ffmpeg is None:
+            self.skipTest("ffmpeg is not installed")
+
+        source = os.path.join(self.tmp_dir, "source.wav")
+        t = np.linspace(0.0, 0.25, 11025, endpoint=False)
+        save_wav_file(
+            source,
+            (np.sin(2 * np.pi * 440 * t) * 20000).astype("<i2"),
+            STANDARD_RATE,
+        )
+        for ext, codec in (
+            ("ogg", "libvorbis"),
+            ("opus", "libopus"),
+            ("aac", "aac"),
+            ("wma", "wmav2"),
+        ):
+            output = os.path.join(self.tmp_dir, f"encoded.{ext}")
+            result = subprocess.run(
+                [ffmpeg, "-y", "-i", source, "-c:a", codec, output],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            if result.returncode != 0:
+                continue
+            arr, sr = load_audio_file(output, target_rate=STANDARD_RATE)
+            pcm, out_sr = process_sample_audio(
+                arr,
+                sr,
+                SampleEditParams(),
+            )
+            self.assertEqual(out_sr, STANDARD_RATE)
+            self.assertEqual(pcm.dtype, np.dtype("<i2"))
+
+    def test_wav_24bit_48k_and_32bit_96k_import(self) -> None:
+        def write_pcm_wav(path: str, pcm: np.ndarray, sample_rate: int, bits: int) -> None:
+            channels = 1 if pcm.ndim == 1 else pcm.shape[1]
+            frames = pcm.shape[0]
+            if bits == 24:
+                values = np.asarray(pcm, dtype=np.int32).reshape(-1)
+                payload = bytearray()
+                for value in values:
+                    value = max(-8388608, min(8388607, int(value)))
+                    unsigned = value & 0xFFFFFF
+                    payload.extend(unsigned.to_bytes(3, "little", signed=False))
+                payload = bytes(payload)
+            elif bits == 32:
+                payload = np.asarray(pcm, dtype="<i4").tobytes()
+            else:
+                raise ValueError("Unsupported test bit depth")
+
+            data_size = len(payload)
+            byte_rate = sample_rate * channels * (bits // 8)
+            block_align = channels * (bits // 8)
+            header = struct.pack(
+                "<4sI4s4sIHHIIHH4sI",
+                b"RIFF",
+                36 + data_size,
+                b"WAVE",
+                b"fmt ",
+                16,
+                1,
+                channels,
+                sample_rate,
+                byte_rate,
+                block_align,
+                bits,
+                b"data",
+                data_size,
+            )
+            with open(path, "wb") as handle:
+                handle.write(header)
+                handle.write(payload)
+
+        wav_24 = os.path.join(self.tmp_dir, "source_24bit_48k.wav")
+        wav_32 = os.path.join(self.tmp_dir, "source_32bit_96k.wav")
+        frames_24 = 4800
+        frames_32 = 9600
+        pcm24 = (np.sin(np.linspace(0, 20 * np.pi, frames_24)) * 500000).astype(np.int32)
+        pcm32 = (np.sin(np.linspace(0, 20 * np.pi, frames_32)) * 1000000000).astype("<i4")
+        write_pcm_wav(wav_24, pcm24, 48000, 24)
+        write_pcm_wav(wav_32, pcm32, 96000, 32)
+
+        for path in (wav_24, wav_32):
+            arr, sr = load_audio_file(path, target_rate=STANDARD_RATE)
+            pcm16, out_sr = process_sample_audio(
+                arr,
+                sr,
+                SampleEditParams(),
+            )
+            self.assertEqual(sr, STANDARD_RATE)
+            self.assertEqual(out_sr, STANDARD_RATE)
+            self.assertEqual(pcm16.dtype, np.dtype("<i2"))
+            self.assertEqual(pcm16.shape[1], 1)
+
     def test_dsp_chain_and_block_fitting(self) -> None:
-        """Verify trim, mono, filter, normalize, Fit-to-1-Block (65,536 frames), and 22.05 kHz downsampling."""
+        """Verify trim, mono, filter, normalize, and Fit-to-1-Block processing."""
         # Create a 2.0-second stereo signal at 44.1 kHz (88,200 frames -> 4 blocks if stereo @ 44.1k)
         t = np.linspace(0, 2.0, 88200, endpoint=False, dtype=np.float32)
         sig_l = 0.4 * np.sin(2 * np.pi * 110.0 * t)
@@ -262,11 +631,6 @@ class TestTRManager(unittest.TestCase):
         self.assertEqual(int(pcm16[0, 0]), 0)
         self.assertEqual(int(pcm16[-1, 0]), 0)
 
-        # 22.05 kHz mode halves sample count
-        params_22k = SampleEditParams(mono=True, rate_22k=True)
-        pcm22, sr22 = process_sample_audio(stereo_src, STANDARD_RATE, params_22k)
-        self.assertEqual(sr22, LOFI_RATE)
-        self.assertEqual(pcm22.shape, (44100, 1))
 
     def test_library_and_cli_workflow(self) -> None:
         """Test CLI build, info, extract, convert, and SD card export."""
@@ -370,10 +734,11 @@ class TestTRManager(unittest.TestCase):
 
         settings = AppSettings.from_dict({
             "machine": "TR-6S",
-            "library_roots": ["/tmp"],
+            "library_roots": ["/tmp/old", "/tmp/latest"],
             "auto_recovery": False,
         })
         self.assertEqual(settings.machine, "TR-6S")
+        self.assertEqual(settings.library_roots, ["/tmp/latest"])
         self.assertFalse(settings.auto_recovery)
         restored = AppSettings.from_dict(settings.to_dict())
         self.assertEqual(restored.machine, "TR-6S")
@@ -382,6 +747,122 @@ class TestTRManager(unittest.TestCase):
         pattern = PatternData(machine="TR-6S", name="PTN")
         state = ProjectState(kit=kit, pattern=pattern, selected_pad=3)
         self.assertEqual(state.selected_pad, 3)
+
+    def test_library_folder_selection_replaces_previous_root(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from unittest.mock import patch
+            from tr_manager.app_state import AppSettings
+            from tr_manager.gui_qt import TRQtMainWindow
+            from tr_manager.services.settings_service import SettingsService
+            from PySide6.QtWidgets import QApplication
+        except (RuntimeError, ImportError):
+            self.skipTest("PySide6 is not installed")
+
+        app = QApplication.instance() or QApplication([])
+        old_folder = os.path.join(self.tmp_dir, "old")
+        latest_folder = os.path.join(self.tmp_dir, "latest")
+        os.makedirs(old_folder)
+        os.makedirs(latest_folder)
+
+        settings = AppSettings(
+            library_roots=[old_folder],
+            auto_rescan=False,
+        )
+        with patch.object(SettingsService, "load", return_value=settings):
+            window = TRQtMainWindow()
+            window.library_items = [object()]
+            window.settings["library_roots"] = [old_folder]
+            updated = AppSettings(
+                library_roots=[latest_folder],
+                auto_rescan=False,
+            )
+            with (
+                patch(
+                    "tr_manager.gui_library.QFileDialog.getExistingDirectory",
+                    return_value=latest_folder,
+                ),
+                patch.object(
+                    window.settings_service,
+                    "update",
+                    return_value=updated,
+                ),
+                patch.object(window, "rescan_library") as rescan,
+            ):
+                window.add_library_folder()
+            self.assertEqual(window.settings["library_roots"], [latest_folder])
+            self.assertEqual(window.app_settings.library_roots, [latest_folder])
+            self.assertEqual(window.library_items, [])
+            rescan.assert_called_once_with()
+            window.project_state.kit_dirty = False
+            window.project_state.pattern_dirty = False
+            window.close()
+            app.processEvents()
+
+    def test_library_refresh_adds_only_new_paths(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        try:
+            from unittest.mock import patch
+            from tr_manager.app_state import AppSettings
+            from tr_manager.gui_qt import TRQtMainWindow
+            from tr_manager.library import LibraryItem
+            from tr_manager.services.settings_service import SettingsService
+            from PySide6.QtWidgets import QApplication
+        except (RuntimeError, ImportError):
+            self.skipTest("PySide6 is not installed")
+
+        app = QApplication.instance() or QApplication([])
+        folder = os.path.join(self.tmp_dir, "library")
+        os.makedirs(folder)
+        existing_path = os.path.join(folder, "existing.wav")
+        new_path = os.path.join(folder, "new.wav")
+
+        settings = AppSettings(
+            library_roots=[folder],
+            auto_rescan=False,
+        )
+        with patch.object(SettingsService, "load", return_value=settings):
+            window = TRQtMainWindow()
+            window.library_items = [
+                LibraryItem(
+                    existing_path,
+                    "existing.wav",
+                    "existing",
+                    "Kick",
+                    1,
+                    0.25,
+                )
+            ]
+            window._library_refresh_mode = True
+            scanned = [
+                LibraryItem(
+                    existing_path,
+                    "existing.wav",
+                    "existing",
+                    "Kick",
+                    1,
+                    0.25,
+                ),
+                LibraryItem(
+                    new_path,
+                    "new.wav",
+                    "new",
+                    "Snare",
+                    2,
+                    0.30,
+                ),
+            ]
+            window._library_scan_finished(scanned)
+
+            paths = [item.path for item in window.library_items]
+            self.assertEqual(len(paths), 2)
+            self.assertIn(existing_path, paths)
+            self.assertIn(new_path, paths)
+            self.assertFalse(window._library_refresh_mode)
+            window.project_state.kit_dirty = False
+            window.project_state.pattern_dirty = False
+            window.close()
+            app.processEvents()
 
     def test_atomic_helpers_and_recovery_state(self) -> None:
         text_path = os.path.join(self.tmp_dir, "settings.json")
@@ -626,13 +1107,16 @@ class TestTRManager(unittest.TestCase):
         window.kit.slots[0].name = "TEST"
         window._refresh_pad_buttons()
         self.assertTrue(window.qt_gain_slider.isEnabled())
+        self.assertFalse(window.usb_send_button.isEnabled())
+        fill_all_pads(window.kit)
+        window._refresh_pad_buttons()
         self.assertTrue(window.usb_send_button.isEnabled())
         from unittest.mock import Mock
         window.preview_player = Mock()
         window.pad_buttons[0].click()
         window.preview_player.play.assert_called_once()
         window.pad_buttons[1].click()
-        window.preview_player.play.assert_called_once()
+        self.assertEqual(window.preview_player.play.call_count, 2)
         window.change_machine("TR-8S")
         self.assertEqual(window.kit.pad_count, 11)
         self.assertEqual(len(window.pad_buttons), 11)

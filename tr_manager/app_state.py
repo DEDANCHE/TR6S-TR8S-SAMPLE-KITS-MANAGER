@@ -26,9 +26,19 @@ class AppSettings:
 
     @classmethod
     def from_dict(cls, value: Dict[str, object]) -> "AppSettings":
+        configured_roots = (
+            [
+                str(v)
+                for v in value.get("library_roots", [])
+                if isinstance(v, str) and str(v).strip()
+            ]
+            if isinstance(value.get("library_roots", []), list)
+            else []
+        )
+        library_roots = configured_roots[-1:] if configured_roots else []
         return cls(
             machine=str(value.get("machine", "TR-8S")),
-            library_roots=[str(v) for v in value.get("library_roots", []) if isinstance(v, str)],
+            library_roots=library_roots,
             sd_path=str(value.get("sd_path", "") or ""),
             theme=str(value.get("theme", "ASCII Dark")),
             favorite_samples=[
@@ -38,7 +48,9 @@ class AppSettings:
                 str(path): [str(tag) for tag in tags]
                 for path, tags in value.get("library_tags", {}).items()
                 if isinstance(tags, list)
-            } if isinstance(value.get("library_tags", {}), dict) else {},
+            }
+            if isinstance(value.get("library_tags", {}), dict)
+            else {},
             auto_recovery=bool(value.get("auto_recovery", True)),
             auto_rescan=bool(value.get("auto_rescan", True)),
             confirm_usb_transfer=bool(value.get("confirm_usb_transfer", True)),
@@ -50,9 +62,15 @@ class AppSettings:
         )
 
     def to_dict(self) -> Dict[str, object]:
+        configured_roots = [
+            str(path)
+            for path in self.library_roots
+            if isinstance(path, str) and str(path).strip()
+        ]
+        library_roots = configured_roots[-1:]
         return {
             "machine": self.machine,
-            "library_roots": self.library_roots,
+            "library_roots": library_roots,
             "sd_path": self.sd_path,
             "theme": self.theme,
             "favorite_samples": self.favorite_samples,

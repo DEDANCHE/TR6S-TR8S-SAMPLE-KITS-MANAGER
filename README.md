@@ -10,7 +10,8 @@ A cross-platform (**macOS, Windows, Linux**) desktop application and CLI for cre
 
 * **TR-8S and TR-6S workstation:** Square pad controls show sample status and hardware values. Switch between the 11-pad TR-8S and 6-pad TR-6S layouts.
 * **Sample library and preview:** Scan configured folders, filter and search samples or kits, and load samples onto the selected pad. Selecting a sample plays it and shows its waveform. Click **Preview** to replay it.
-* **Library indexing:** Add folders from any accessible drive. The library shows discovery, indexing progress, and a final count. Hover over the indexing status for the current path or a list of inaccessible paths.
+* **Audio import:** WAV, AIFF/AIF, FLAC, MP3, OGG/Vorbis, Opus, M4A/AAC and WMA files are decoded and normalized to the hardware-compatible 44.1 kHz PCM16 format. 24-bit/32-bit WAV and 48/96 kHz sources are supported through import and are resampled to 44.1 kHz. Compressed formats use `soundfile` when available or `ffmpeg` as fallback.
+* **Library indexing:** Choose one folder from any accessible drive. Selecting a new folder replaces the previous library root and only that folder is indexed; old folders are discarded and are never rescanned. **Refresh** rescans the selected folder and adds only newly discovered files. The library shows discovery, indexing progress, and a final count. Hover over the indexing status for the current path or a list of inaccessible paths.
 * **Waveform and DSP editing:** View and audition a sample waveform, adjust trim markers, and use the controls directly below the waveform for mono, normalize, fit-to-block, reverse, pitch, fades, HPF/LPF, and gain. Horizontal sliders mirror the numeric controls; A/B previews are non-destructive, with an explicit **Apply DSP** action when the edit is ready.
 * **Kit management:** Create, open, save, and convert `.t8k`/`.t6k` kits. Export kits to SD-card folders or ZIP archives, and create or restore SD-card backups with the CLI.
 * **Pattern files:** Open, edit, save, inspect, convert, and export `.t8p`/`.t6p` patterns. The desktop editor provides A–H variations and a 1–32-step grid matching the file format.
@@ -66,7 +67,7 @@ A cross-platform (**macOS, Windows, Linux**) desktop application and CLI for cre
 
 ### Option D: Python Source Install (macOS, Windows, Linux)
 * **Python 3.10 or later**
-* The GUI requires PySide6, NumPy, and SciPy. USB MIDI uses `python-rtmidi` on macOS/Linux and the native WinMM transport on Windows. `soundfile` is optional and recommended for FLAC support.
+* The GUI requires PySide6, NumPy, and SciPy. USB MIDI uses `python-rtmidi` on macOS/Linux and the native WinMM transport on Windows. `soundfile` is optional and recommended for FLAC/MP3 support.
 
 ```bash
 git clone https://github.com/DEDANCHE/TR6S-TR8S-SAMPLE-KITS-MANAGER.git
@@ -108,7 +109,7 @@ python -m tr_manager
   python -m tr_manager build --machine TR-8S --name "909 RAVE" --folder ./my_samples --output ./909_RAVE.t8k --mono --fit-1block
 
   # Build a TR-6S (.t6k) kit
-  python -m tr_manager build --machine TR-6S --name "ACID 6S" --folder ./my_samples --output ./ACID_6S.t6k --mono --rate-22k
+  python -m tr_manager build --machine TR-6S --name "ACID 6S" --folder ./my_samples --output ./ACID_6S.t6k --mono
   ```
 
 * **Inspect an existing `.t8k` or `.t6k` file:**

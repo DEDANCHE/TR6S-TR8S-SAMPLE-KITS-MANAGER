@@ -92,7 +92,6 @@ def cmd_build(args: argparse.Namespace) -> int:
             machine=machine,
             name=args.name or "USER KIT",
             mono=bool(args.mono),
-            rate_22k=bool(args.rate_22k),
             fit_one_block=bool(args.fit_1block),
             normalize=bool(args.normalize),
         )
@@ -397,10 +396,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_build = sub.add_parser("build", help="Build a .t8k or .t6k kit from a folder of audio samples")
     p_build.add_argument("--machine", default="TR-8S", choices=["TR-8S", "TR-6S", "tr-8s", "tr-6s"])
     p_build.add_argument("--name", default="USER KIT", help="Kit name (up to 16 ASCII chars)")
-    p_build.add_argument("--folder", required=True, help="Folder containing WAV/AIFF/FLAC samples")
+    p_build.add_argument(
+        "--folder",
+        required=True,
+        help="Folder containing WAV/AIFF/FLAC/MP3/OGG/Opus/M4A/AAC/WMA samples",
+    )
     p_build.add_argument("--output", help="Output .t8k or .t6k path")
     p_build.add_argument("--mono", action="store_true", help="Convert stereo samples to mono")
-    p_build.add_argument("--rate-22k", action="store_true", help="Store samples at 22.05 kHz (halves size)")
     p_build.add_argument("--fit-1block", action="store_true", help="Fit samples into 1 hardware block (128 KB)")
     p_build.add_argument("--normalize", action="store_true", help="Peak-normalize samples to 0 dBFS")
 

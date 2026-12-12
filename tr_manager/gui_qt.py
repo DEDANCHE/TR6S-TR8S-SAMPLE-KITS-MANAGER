@@ -118,6 +118,7 @@ class TRQtMainWindow(
         self.pad_buttons: list[PadButton] = []
         self.library_worker: LibraryScanWorker | None = None
         self.usb_worker: UsbTransferWorker | None = None
+        self._pending_library_root = ""
         self._qt_ab_source: np.ndarray | None = None
         self._qt_ab_params = SampleEditParams()
         self.preview_player = AudioPreviewPlayer()
@@ -172,7 +173,9 @@ class TRQtMainWindow(
 
         view_menu = menu.addMenu("&View")
         view_menu.addAction(self._action("Diagnostics", "F1", self.open_diagnostics))
-        view_menu.addAction(self._action("Rescan Library", "F5", self.rescan_library))
+        view_menu.addAction(
+            self._action("Refresh Library", "F5", self.refresh_library)
+        )
 
     def _action(self, name: str, shortcut: str, callback) -> QAction:
         action = QAction(name, self)

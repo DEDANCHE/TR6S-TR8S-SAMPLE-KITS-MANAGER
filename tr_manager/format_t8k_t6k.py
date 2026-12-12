@@ -34,6 +34,7 @@ import numpy as np
 
 # Constants
 BLOCK_SIZE = 0x20000  # 128 KB (131,072 bytes = 65,536 int16 samples = ~1.486s mono @ 44.1 kHz)
+HARDWARE_SAMPLE_RATE = 44100
 MAX_BLOCKS = 408      # Total hardware user sample memory: 408 blocks = 51 MB (0x03300000 bytes)
 MAX_USER_SLOTS = 400  # US 1..400 (tone IDs 624..1023)
 MAX_SAMPLE_BYTES = 4 * 1024 * 1024   # 4 MB max per individual sample (32 blocks)
@@ -145,7 +146,7 @@ class PadSlot:
     pad_id: str                       # e.g., 'BD', 'SD', 'LT', ...
     name: str = ""                    # Up to 16 ASCII characters
     audio: Optional[np.ndarray] = None  # int16 numpy array of shape (frames, channels), or None if empty
-    sample_rate: int = 44100          # 44100 or 22050
+    sample_rate: int = 44100          # Hardware output: 44100 Hz
     category: int = 0                 # Index into CATEGORIES (0 = IMPORT)
     color: int = 0                    # Index into COLORS (0..11)
     level: int = 100                  # Hardware Pad Volume: 0 .. 127
@@ -231,6 +232,13 @@ class KitData:
     @property
     def user_sample_count(self) -> int:
         return sum(1 for s in self.slots[:self.pad_count] if s.is_user_sample)
+
+    @property
+    def is_complete(self) -> bool:
+        return (
+            len(self.slots) >= self.pad_count
+            and self.user_sample_count == self.pad_count
+        )
 
     @property
     def total_allocated_bytes(self) -> int:
@@ -351,13 +359,47 @@ def encode_sample_record(
     arr = np.asarray(audio, dtype="<i2")
     if arr.ndim == 1:
         arr = arr[:, np.newaxis]
+    if arr.ndim != 2:
+        raise ValueError(
+            f"Sample '{name}' must be mono or stereo audio; "
+            f"received {arr.ndim}-dimensional data."
+        )
     frames, channels = arr.shape
     if channels not in (1, 2):
-        arr = arr[:, :2]
-        channels = arr.shape[1]
+        raise ValueError(
+            f"Sample '{name}' must have 1 or 2 channels; received {channels}."
+        )
 
     if frames == 0:
         raise ValueError(f"Sample '{name}' has 0 audio frames")
+    source_rate = int(sample_rate)
+    if source_rate < 8000 or source_rate > 192000:
+        raise ValueError(
+            f"Sample '{name}' uses unsupported sample rate {source_rate}; "
+            "use a rate between 8000 and 192000 Hz."
+        )
+    if source_rate != HARDWARE_SAMPLE_RATE:
+        target_frames = max(
+            1,
+            int(round(frames * HARDWARE_SAMPLE_RATE / source_rate)),
+        )
+        source_positions = np.arange(frames, dtype=np.float64)
+        target_positions = np.linspace(
+            0.0,
+            frames - 1,
+            target_frames,
+            dtype=np.float64,
+        )
+        arr = np.column_stack([
+            np.interp(
+                target_positions,
+                source_positions,
+                arr[:, channel].astype(np.float64),
+            ).astype("<i2")
+            for channel in range(channels)
+        ])
+        frames = target_frames
+        sample_rate = HARDWARE_SAMPLE_RATE
 
     # Planar layout: transpose (frames, channels) -> (channels, frames) and serialize as int16 little-endian
     planar_bytes = np.ascontiguousarray(arr.T, dtype="<i2").tobytes()
@@ -461,7 +503,7 @@ def serialize_kit(kit: KitData) -> Tuple[bytes, str]:
         raise ValueError(
             f"Kit '{kit.name}' uses {total_pcm_bytes // BLOCK_SIZE} blocks "
             f"({total_pcm_bytes / (1024 * 1024):.2f} MB), exceeding the {MAX_KIT_BYTES // BLOCK_SIZE}-block "
-            f"({MAX_KIT_BYTES / (1024 * 1024):.2f} MB) hardware limit. Enable Mono, 22.05 kHz, or Fit 1 Block."
+            f"({MAX_KIT_BYTES / (1024 * 1024):.2f} MB) hardware limit. Enable Mono or Fit 1 Block."
         )
 
     kit_body_bytes = build_kit_body(kit, tone_ids)
@@ -518,6 +560,18 @@ def serialize_kit(kit: KitData) -> Tuple[bytes, str]:
 
 def write_kit_file(path: str, kit: KitData, write_companion_txt: bool = True) -> Tuple[str, Optional[str]]:
     """Write a .t8k or .t6k file (and optional companion .txt file) to disk."""
+    expected_extension = kit.extension
+    actual_extension = os.path.splitext(path)[1].lower()
+    if actual_extension not in (".t8k", ".t6k"):
+        raise ValueError(
+            f"Invalid kit file extension '{actual_extension or '(none)'}'; "
+            f"use {expected_extension} for a {kit.machine} kit."
+        )
+    if actual_extension != expected_extension:
+        raise ValueError(
+            f"Cannot write a {kit.machine} kit to '{actual_extension}'; "
+            f"use {expected_extension}."
+        )
     binary_data, txt_content = serialize_kit(kit)
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     k_path = atomic_write_bytes(path, binary_data)
@@ -631,6 +685,34 @@ def read_kit_bytes(data: bytes, path_hint: str = "", companion_txt: Optional[str
             .reshape(s_ch, actual_frames)
             .T.copy()
         )
+        source_rate = int(s_rate)
+        if source_rate != 44100:
+            if source_rate < 8000 or source_rate > 192000:
+                raise ValueError(
+                    f"Invalid sample rate {source_rate} Hz in kit sample #{i + 1}"
+                )
+            old_frames = audio_arr.shape[0]
+            if old_frames > 0:
+                new_frames = max(
+                    1,
+                    int(round(old_frames * 44100 / source_rate)),
+                )
+                old_positions = np.arange(old_frames, dtype=np.float64)
+                new_positions = np.linspace(
+                    0.0,
+                    old_frames - 1,
+                    new_frames,
+                    dtype=np.float64,
+                )
+                audio_arr = np.column_stack([
+                    np.interp(
+                        new_positions,
+                        old_positions,
+                        audio_arr[:, channel].astype(np.float64),
+                    ).astype("<i2")
+                    for channel in range(audio_arr.shape[1])
+                ])
+            s_rate = 44100
         parsed_samples.append((s_name, audio_arr, int(s_rate or 44100), int(s_cat)))
         q += 16 + smpl_size
 
