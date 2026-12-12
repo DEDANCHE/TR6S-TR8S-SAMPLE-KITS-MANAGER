@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -10,19 +10,20 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QProgressBar,
     QPushButton,
     QScrollArea,
     QSizePolicy,
     QSlider,
     QSpinBox,
-    QTableWidget,
+    QTableView,
     QVBoxLayout,
     QWidget,
 )
 
 from .format_t8k_t6k import TR6S_PADS, TR8S_PADS
 from .library import UI_FILTER_CATEGORIES
-from .qt_components import PadButton, SampleWaveform
+from .qt_components import LibraryTableModel, PadButton, SampleWaveform
 
 
 class WorkstationBuilderMixin:
@@ -342,10 +343,29 @@ class WorkstationBuilderMixin:
         library_header.addWidget(clear_library)
         library_layout.addLayout(library_header)
 
+        self.library_scan_label = QLabel()
+        self.library_scan_label.setWordWrap(True)
+        self.library_scan_label.hide()
+        library_layout.addWidget(self.library_scan_label)
+        self.library_scan_progress = QProgressBar()
+        self.library_scan_progress.setAccessibleName("Library indexing progress")
+        self.library_scan_progress.hide()
+        self.library_cancel_button = QPushButton("Cancel Indexing")
+        self.library_cancel_button.clicked.connect(self.cancel_library_scan)
+        self.library_cancel_button.hide()
+        scan_controls = QHBoxLayout()
+        scan_controls.addWidget(self.library_scan_progress, 1)
+        scan_controls.addWidget(self.library_cancel_button)
+        library_layout.addLayout(scan_controls)
+
         self.library_search = QLineEdit()
         self.library_search.setPlaceholderText("Search library")
         self.library_search.setAccessibleName("Search sample library")
-        self.library_search.textChanged.connect(self.filter_library)
+        self.library_filter_timer = QTimer(self)
+        self.library_filter_timer.setSingleShot(True)
+        self.library_filter_timer.setInterval(150)
+        self.library_filter_timer.timeout.connect(self.filter_library)
+        self.library_search.textChanged.connect(lambda: self.library_filter_timer.start())
         library_layout.addWidget(self.library_search)
 
         filter_row = QHBoxLayout()
@@ -358,33 +378,23 @@ class WorkstationBuilderMixin:
         filter_row.addStretch()
         library_layout.addLayout(filter_row)
 
-        self.library_list = QTableWidget()
+        self.library_list = QTableView()
+        self.library_model = LibraryTableModel(self.library_list)
+        self.library_list.setModel(self.library_model)
         self.library_list.setAccessibleName("Sample and kit library")
-        self.library_list.setColumnCount(4)
-        self.library_list.setHorizontalHeaderLabels(
-            ["File / Kit Name", "Category", "Duration", "Type"]
-        )
-        self.library_list.setSelectionBehavior(QTableWidget.SelectRows)
-        self.library_list.setSelectionMode(QTableWidget.SingleSelection)
-        self.library_list.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.library_list.setSelectionBehavior(QTableView.SelectRows)
+        self.library_list.setSelectionMode(QTableView.SingleSelection)
+        self.library_list.setEditTriggers(QTableView.NoEditTriggers)
         self.library_list.verticalHeader().setVisible(False)
         self.library_list.setAlternatingRowColors(True)
         self.library_list.setSortingEnabled(True)
+        self.library_list.sortByColumn(0, Qt.AscendingOrder)
+        for column, width in enumerate((220, 92, 72, 58)):
+            self.library_list.setColumnWidth(column, width)
         self.library_list.horizontalHeader().setStretchLastSection(True)
-        self.library_list.currentCellChanged.connect(
-            lambda row, column, previous_row, previous_column: (
-                self.preview_library_waveform(row)
-            )
-        )
-        self.library_list.itemClicked.connect(
-            lambda item: self.preview_library_waveform(item.row())
-        )
-        self.library_list.itemDoubleClicked.connect(self.load_library_item)
-        self.library_list.currentCellChanged.connect(
-            lambda row, column, previous_row, previous_column: (
-                self._update_library_actions()
-            )
-        )
+        self.library_list.selectionModel().currentChanged.connect(self._library_current_changed)
+        self.library_list.clicked.connect(self.preview_library_waveform)
+        self.library_list.doubleClicked.connect(self.load_library_item)
         library_layout.addWidget(self.library_list, 1)
 
         library_actions = QHBoxLayout()

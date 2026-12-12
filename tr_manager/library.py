@@ -10,11 +10,12 @@ import random
 import re
 import shutil
 import tempfile
+import time
 import uuid
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 from .io_utils import atomic_write_bytes, atomic_write_json, atomic_write_zip, atomic_write_zip_sources
 
@@ -125,11 +126,29 @@ def classify_sample_path(path: str) -> Tuple[str, int, Tuple[str, ...]]:
     return "Other", 0, ()
 
 
+def _library_file_identity(stat: os.stat_result) -> list[int]:
+    return [stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_ino, stat.st_dev]
+
+
+class LibraryScanCancelled(Exception):
+    """The scan stopped before publishing a new library index."""
+
+
 def scan_library_roots(
     roots: List[str],
     tags_by_path: Optional[Dict[str, List[str]]] = None,
+    *,
+    progress: Callable[[str, int, int, str], None] | None = None,
+    is_cancelled: Callable[[], bool] | None = None,
 ) -> List[LibraryItem]:
     """Scan a list of folders or files for audio samples and .t8k/.t6k kit files."""
+    def check_cancelled() -> None:
+        if is_cancelled is not None and is_cancelled():
+            raise LibraryScanCancelled
+
+    check_cancelled()
+    if progress is not None:
+        progress("discover", 0, 0, "")
     items: List[LibraryItem] = []
     seen_paths = set()
     cache_path = os.path.join(get_app_config_dir(), "library_index.json")
@@ -137,7 +156,9 @@ def scan_library_roots(
     if os.path.isfile(cache_path):
         try:
             with open(cache_path, "r", encoding="utf-8") as handle:
-                cache = json.load(handle)
+                loaded_cache = json.load(handle)
+                if isinstance(loaded_cache, dict):
+                    cache = loaded_cache
         except (json.JSONDecodeError, OSError) as exc:
             cache = {}
             try:
@@ -148,115 +169,112 @@ def scan_library_roots(
             log_exception("library_cache_read_failed", exc, cache_path=cache_path)
     updated_cache: Dict[str, object] = {}
 
+    candidates: list[tuple[str, str, str, str]] = []
+    inaccessible: set[str] = set()
+
+    def record_walk_error(exc: OSError) -> None:
+        if exc.filename:
+            inaccessible.add(exc.filename)
+
+    eligible_extensions = (*SUPPORTED_AUDIO_EXTENSIONS, ".t8k", ".t6k")
+    next_update = 0.0
     for root in roots:
-        if not os.path.exists(root):
-            continue
+        check_cancelled()
+        root = os.path.abspath(root)
         if os.path.isfile(root):
-            walk_iter = [(os.path.dirname(root), [], [os.path.basename(root)])]
             base_dir = os.path.dirname(root)
+            walk_iter = [(base_dir, [], [os.path.basename(root)])]
         else:
-            walk_iter = os.walk(root)
             base_dir = root
+            walk_iter = os.walk(root, onerror=record_walk_error)
 
         for dirpath, dirnames, filenames in walk_iter:
+            check_cancelled()
             dirnames.sort()
             for fname in sorted(filenames):
-                if fname.startswith("._") or fname.startswith("."):
+                check_cancelled()
+                if fname.startswith("."):
                     continue
-                full_path = os.path.abspath(os.path.join(dirpath, fname))
+                ext = os.path.splitext(fname)[1].lower()
+                if ext not in eligible_extensions:
+                    continue
+                full_path = os.path.join(dirpath, fname)
                 norm_key = os.path.normcase(full_path)
                 if norm_key in seen_paths:
                     continue
-                ext = os.path.splitext(fname)[1].lower()
-                rel = os.path.relpath(full_path, base_dir)
+                seen_paths.add(norm_key)
+                candidates.append((full_path, norm_key, base_dir, ext))
+            if progress is not None and time.monotonic() >= next_update:
+                progress("discover", len(candidates), 0, dirpath)
+                next_update = time.monotonic() + 0.15
 
-                if ext in SUPPORTED_AUDIO_EXTENSIONS:
-                    seen_paths.add(norm_key)
-                    label, roland_cat, _ = classify_sample_path(full_path)
-                    try:
-                        stat = os.stat(full_path)
-                    except OSError:
+    total = len(candidates)
+    if progress is not None:
+        progress("index", 0, total, "")
+    next_update = time.monotonic() + 0.15
+    for index, (full_path, norm_key, base_dir, ext) in enumerate(candidates):
+        check_cancelled()
+        if progress is not None and time.monotonic() >= next_update:
+            progress("index", index, total, full_path)
+            next_update = time.monotonic() + 0.15
+        try:
+            stat = os.stat(full_path)
+            identity = _library_file_identity(stat)
+            is_kit = ext in (".t8k", ".t6k")
+            if is_kit:
+                label, roland_cat, duration, checksum = "Kits (.t8k/.t6k)", 0, 0.0, ""
+            else:
+                cached = cache.get(norm_key)
+                if (
+                    isinstance(cached, dict)
+                    and cached.get("identity") == identity
+                    and isinstance(cached.get("duration_sec"), (int, float))
+                    and isinstance(cached.get("checksum"), str)
+                    and len(cached["checksum"]) == 64
+                ):
+                    duration, checksum = cached["duration_sec"], cached["checksum"]
+                else:
+                    duration = get_audio_duration(full_path)
+                    check_cancelled()
+                    digest = hashlib.sha256()
+                    with open(full_path, "rb") as handle:
+                        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+                            check_cancelled()
+                            digest.update(chunk)
+                    if _library_file_identity(os.stat(full_path)) != identity:
                         continue
-                    cache_key = norm_key
-                    cached = cache.get(cache_key)
-                    cache_identity = [stat.st_size, int(stat.st_mtime_ns)]
-                    cache_hit_valid = False
-                    if isinstance(cached, dict) and cached.get("identity") == cache_identity:
-                        try:
-                            with open(full_path, "rb") as handle:
-                                opened_stat = os.fstat(handle.fileno())
-                                opened_identity = [opened_stat.st_size, int(opened_stat.st_mtime_ns)]
-                                opened_checksum = hashlib.sha256(
-                                    handle.read()
-                                ).hexdigest()
-                                path_stat = os.stat(full_path)
-                                path_identity = [path_stat.st_size, int(path_stat.st_mtime_ns)]
-                            cache_hit_valid = (
-                                opened_identity == cache_identity
-                                and path_identity == cache_identity
-                                and opened_checksum == str(cached.get("checksum", ""))
-                            )
-                            if cache_hit_valid:
-                                dur = float(cached.get("duration_sec", 0.0))
-                                checksum = str(cached.get("checksum", ""))
-                        except (FileNotFoundError, OSError):
-                            continue
-                    if not cache_hit_valid:
-                        try:
-                            dur = get_audio_duration(full_path)
-                            with open(full_path, "rb") as handle:
-                                checksum = hashlib.sha256(handle.read()).hexdigest()
-                            latest_stat = os.stat(full_path)
-                            cache_identity = [
-                                latest_stat.st_size,
-                                int(latest_stat.st_mtime_ns),
-                            ]
-                        except (FileNotFoundError, OSError):
-                            continue
-                    updated_cache[cache_key] = {
-                        "identity": cache_identity,
-                        "duration_sec": dur,
-                        "category_label": label,
-                        "roland_category": roland_cat,
-                        "checksum": checksum,
-                    }
-                    items.append(
-                        LibraryItem(
-                            path=full_path,
-                            rel_path=rel,
-                            name=os.path.splitext(fname)[0],
-                            category_label=label,
-                            roland_category=roland_cat,
-                            duration_sec=dur,
-                            is_kit_file=False,
-                            checksum=checksum,
-                            tags=tuple(sorted(set(tags_by_path.get(norm_key, []) if tags_by_path else []))),
-                        )
-                    )
-                elif ext in (".t8k", ".t6k"):
-                    seen_paths.add(norm_key)
-                    try:
-                        stat = os.stat(full_path)
-                    except OSError:
-                        continue
-                    updated_cache[norm_key] = {
-                        "identity": [stat.st_size, int(stat.st_mtime_ns)],
-                        "category_label": "Kits (.t8k/.t6k)",
-                        "duration_sec": 0.0,
-                        "checksum": "",
-                    }
-                    items.append(
-                        LibraryItem(
-                            path=full_path,
-                            rel_path=rel,
-                            name=os.path.splitext(fname)[0],
-                            category_label="Kits (.t8k/.t6k)",
-                            roland_category=0,
-                            duration_sec=0.0,
-                            is_kit_file=True,
-                        )
-                    )
+                    checksum = digest.hexdigest()
+                label, roland_cat, _ = classify_sample_path(full_path)
+        except OSError:
+            inaccessible.add(full_path)
+            continue
 
+        name = os.path.splitext(os.path.basename(full_path))[0]
+        updated_cache[norm_key] = {
+            "identity": identity,
+            "duration_sec": duration,
+            "checksum": checksum,
+        }
+        items.append(
+            LibraryItem(
+                path=full_path,
+                rel_path=os.path.relpath(full_path, base_dir),
+                name=name,
+                category_label=label,
+                roland_category=roland_cat,
+                duration_sec=duration,
+                is_kit_file=is_kit,
+                checksum=checksum,
+                tags=tuple(sorted(set((tags_by_path or {}).get(norm_key, [])))) if not is_kit else (),
+            )
+        )
+
+    if progress is not None:
+        for directory in sorted(inaccessible):
+            check_cancelled()
+            progress("unavailable", 0, 0, directory)
+        progress("save", total, total, "")
+    check_cancelled()
     try:
         atomic_write_json(cache_path, updated_cache)
     except (OSError, TypeError, ValueError) as exc:

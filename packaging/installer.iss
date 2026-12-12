@@ -3,7 +3,7 @@
 
 #define MyAppName "Roland TR-8S & TR-6S Sample & Kits Manager"
 #define MyAppShortName "TR-6S & TR-8S Sample Manager"
-#define MyAppVersion "0.1.0"
+#define MyAppVersion "0.2.0"
 #define MyAppPublisher "DEDANCHE"
 #define MyAppURL "https://github.com/DEDANCHE/TR6S-TR8S-SAMPLE-KITS-MANAGER"
 #define MyAppExeName "TR6S-TR8S-Sample-Kits-Manager-Windows-x64.exe"

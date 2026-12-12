@@ -609,7 +609,7 @@ class AudioPreviewPlayer:
         if self._sys == "Windows":
             try:
                 import winsound
-                winsound.PlaySound(None, winsound.SND_PURGE)
+                winsound.PlaySound(None, 0)
             except Exception:
                 pass
         if self._proc is not None:

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QThread, QSize, Signal
+import os
+
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QThread, QSize, Signal
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPen
 from PySide6.QtWidgets import QPushButton, QWidget
 
+from .library import LibraryItem, LibraryScanCancelled
 from .services import UsbService
 from .services import LibraryService
 
@@ -223,9 +226,94 @@ class SampleWaveform(QWidget):
             painter.end()
 
 
+class LibraryTableModel(QAbstractTableModel):
+    HEADERS = ("File / Kit Name", "Category", "Duration", "Type")
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self.items: list[LibraryItem] = []
+        self.sort_column = 0
+        self.sort_order = Qt.AscendingOrder
+
+    def rowCount(self, parent=QModelIndex()) -> int:
+        return 0 if parent.isValid() else len(self.items)
+
+    def columnCount(self, parent=QModelIndex()) -> int:
+        return 0 if parent.isValid() else len(self.HEADERS)
+
+    def headerData(self, section, orientation, role=Qt.DisplayRole):
+        if orientation == Qt.Horizontal and role == Qt.DisplayRole:
+            return self.HEADERS[section]
+        return super().headerData(section, orientation, role)
+
+    def item_at(self, index: QModelIndex) -> LibraryItem | None:
+        return self.items[index.row()] if index.isValid() else None
+
+    @staticmethod
+    def _file_type(item: LibraryItem) -> str:
+        return "KIT" if item.is_kit_file else os.path.splitext(item.path)[1][1:].upper()
+
+    def data(self, index, role=Qt.DisplayRole):
+        item = self.item_at(index)
+        if item is None:
+            return None
+        if role == Qt.ToolTipRole:
+            return f"{item.name} [{item.category_label}]\n{item.path}"
+        if role == Qt.DisplayRole:
+            match index.column():
+                case 0:
+                    return item.name
+                case 1:
+                    return item.category_label
+                case 2:
+                    return f"{item.duration_sec:.2f}s"
+                case 3:
+                    return self._file_type(item)
+        return None
+
+    def _sort_items(self) -> None:
+        keys = (
+            lambda item: item.name.casefold(),
+            lambda item: item.category_label.casefold(),
+            lambda item: item.duration_sec,
+            self._file_type,
+        )
+        self.items.sort(
+            key=keys[self.sort_column], reverse=self.sort_order == Qt.DescendingOrder
+        )
+
+    def set_items(self, items: list[LibraryItem]) -> None:
+        self.beginResetModel()
+        self.items = items
+        self._sort_items()
+        self.endResetModel()
+
+    def sort(self, column, order=Qt.AscendingOrder) -> None:
+        if not 0 <= column < len(self.HEADERS):
+            return
+        self.sort_column, self.sort_order = column, order
+        self.layoutAboutToBeChanged.emit()
+        indexes = self.persistentIndexList()
+        old_paths = [self.items[index.row()].path for index in indexes]
+        self._sort_items()
+        if indexes:
+            paths = set(old_paths)
+            rows = {
+                item.path: row for row, item in enumerate(self.items) if item.path in paths
+            }
+            new_indexes = [
+                self.index(rows[path], index.column())
+                for index, path in zip(indexes, old_paths)
+            ]
+            self.changePersistentIndexList(indexes, new_indexes)
+        self.layoutChanged.emit()
+
+
 class LibraryScanWorker(QThread):
     finished_items = Signal(object)
+    cancelled = Signal()
     failed = Signal(object)
+    progress = Signal(str, int, int, str)
 
     def __init__(
         self,
@@ -239,8 +327,15 @@ class LibraryScanWorker(QThread):
     def run(self) -> None:
         try:
             self.finished_items.emit(
-                LibraryService().scan(self.roots, self.tags_by_path)
+                LibraryService().scan(
+                    self.roots,
+                    self.tags_by_path,
+                    progress=self.progress.emit,
+                    is_cancelled=self.isInterruptionRequested,
+                )
             )
+        except LibraryScanCancelled:
+            self.cancelled.emit()
         except Exception as exc:
             self.failed.emit(exc)
 

@@ -9,7 +9,6 @@ import numpy as np
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
 from .audio import STANDARD_RATE, SampleEditParams, process_sample_audio
-from .format_t8k_t6k import TR6S_PADS, TR8S_PADS
 
 
 def _load_audio_file(path: str, target_rate: int):
@@ -23,17 +22,20 @@ class SampleEditorGuiMixin:
         return getattr(self, "_selected_pad", 0)
 
     def select_pad(self, index: int) -> None:
-        defs = TR6S_PADS if self.kit.machine == "TR-6S" else TR8S_PADS
-        if not 0 <= index < len(defs):
+        if not 0 <= index < self.kit.pad_count:
             return
         self._selected_pad = index
         self.project_state.selected_pad = index
         self._waveform_mode = "pad"
         self._set_pad_edit_context(index)
         self._refresh_pad_buttons()
-        self.status.showMessage(
-            f"Selected pad {defs[index][0]} — use ↥ to load a sample"
-        )
+        slot = self.kit.slots[index]
+        if slot.audio is not None and slot.audio.size:
+            self.preview_selected_pad()
+        else:
+            self.status.showMessage(
+                f"Selected pad {slot.pad_id} — use ↥ to load a sample"
+            )
 
     def load_pad(self, index: int, path: str | None = None) -> None:
         self._selected_pad = index

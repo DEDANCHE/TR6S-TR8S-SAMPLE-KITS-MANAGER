@@ -1,4 +1,4 @@
-# TR-6S & TR-8S Sample & Kits Manager (`.t6k` / `.t8k`) — v0.1.0
+# TR-6S & TR-8S Sample & Kits Manager (`.t6k` / `.t8k`) — v0.2.0
 
 A cross-platform (**macOS, Windows, Linux**) desktop application and CLI for creating, inspecting, editing, converting, and transferring sample kits for the **Roland TR-8S** and **TR-6S** Rhythm Performers.
 
@@ -9,7 +9,8 @@ A cross-platform (**macOS, Windows, Linux**) desktop application and CLI for cre
 ## Key Features
 
 * **TR-8S and TR-6S workstation:** Square pad controls show sample status and hardware values. Switch between the 11-pad TR-8S and 6-pad TR-6S layouts.
-* **Sample library and preview:** Scan configured folders, filter and search samples or kits, audition audio, and load samples onto the selected pad.
+* **Sample library and preview:** Scan configured folders, filter and search samples or kits, and load samples onto the selected pad. Selecting a sample plays it and shows its waveform. Click **Preview** to replay it.
+* **Library indexing:** Add folders from any accessible drive. The library shows discovery, indexing progress, and a final count. Hover over the indexing status for the current path or a list of inaccessible paths.
 * **Waveform and DSP editing:** View and audition a sample waveform, adjust trim markers, and use the controls directly below the waveform for mono, normalize, fit-to-block, reverse, pitch, fades, HPF/LPF, and gain. Horizontal sliders mirror the numeric controls; A/B previews are non-destructive, with an explicit **Apply DSP** action when the edit is ready.
 * **Kit management:** Create, open, save, and convert `.t8k`/`.t6k` kits. Export kits to SD-card folders or ZIP archives, and create or restore SD-card backups with the CLI.
 * **Pattern files:** Open, edit, save, inspect, convert, and export `.t8p`/`.t6p` patterns. The desktop editor provides A–H variations and a 1–32-step grid matching the file format.
@@ -25,7 +26,7 @@ A cross-platform (**macOS, Windows, Linux**) desktop application and CLI for cre
 | :--- | :--- | :--- | :--- |
 | **Windows (x64)** | `dist\TR6S-TR8S-Sample-Kits-Manager-Windows-x64.exe` | `dist\TR6S-TR8S-Sample-Kits-Manager-Setup-Windows-x64.exe` | `build_windows.bat` |
 | **macOS** | `dist/TR6S-TR8S-Sample-Kits-Manager.app` | `dist/TR6S-TR8S-Sample-Kits-Manager-macOS.dmg` | `bash build_macos.sh --install` |
-| **Linux (x64)** | `dist/TR6S-TR8S-Sample-Kits-Manager-Linux-x64` | `dist/tr6s-tr8s-sample-kits-manager_0.1.0_amd64.deb` | `bash build_linux.sh --install` |
+| **Linux (x64)** | `dist/TR6S-TR8S-Sample-Kits-Manager-Linux-x64` | `dist/tr6s-tr8s-sample-kits-manager_0.2.0_amd64.deb` | `bash build_linux.sh --install` |
 
 ### Option A: Windows Standalone `.exe` & Setup Installer (Easiest on Windows)
 * **One-Click Launch:** Double-click **`dist\TR6S-TR8S-Sample-Kits-Manager-Windows-x64.exe`** to launch the graphical desktop app without opening a terminal window.
@@ -55,7 +56,7 @@ A cross-platform (**macOS, Windows, Linux**) desktop application and CLI for cre
 ### Option C: Linux Standalone Binary, `.deb` Package & Desktop Installer
 * **Debian / Ubuntu / Mint / Pop!_OS (`.deb` Package):**
   ```bash
-  sudo apt install ./dist/tr6s-tr8s-sample-kits-manager_0.1.0_amd64.deb
+  sudo apt install ./dist/tr6s-tr8s-sample-kits-manager_0.2.0_amd64.deb
   ```
 * **Universal Linux Desktop Installer (Fedora, Arch, openSUSE, Ubuntu — no `sudo` needed):**
   ```bash
@@ -95,7 +96,7 @@ python -m pip install ".[build]"
 ```bash
 python -m tr_manager
 ```
-* **Keys `1`–`0`, `-`:** Trigger and audition pads `1`–`11` (`BD` to `RC`).
+* **Pad preview:** Click a loaded pad to play its sample. The TR-6S uses keys `1`–`6`, and the TR-8S uses `1`–`0` and `-`.
 * **Switch Machine (`TR-8S` / `TR-6S`):** Select the target machine in the top bar. The current kit and pattern are converted to the corresponding 11-pad or 6-pad layout without clearing loaded samples that map to shared pads.
 * **Drag and Drop:** Drop one or more audio files, a sample folder, or a kit/pattern file onto the main window. Audio files are smart-assigned to compatible pads.
 
